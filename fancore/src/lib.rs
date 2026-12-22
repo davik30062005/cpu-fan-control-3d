@@ -4,6 +4,7 @@ pub mod cpu;
 pub mod gpu;
 pub mod gpufan;
 pub mod hw;
+pub mod lenovo;
 pub mod msi;
 mod msiwmi;
 pub mod pilot;

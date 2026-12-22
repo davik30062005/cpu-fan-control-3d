@@ -282,8 +282,8 @@ unsafe fn alert(h: HWND, s: &str) { MessageBoxW(h, wide(s).as_ptr(), wide("Chỉ
 /// Bật hoặc dừng app chạy ngầm (cần quyền admin).
 unsafe fn toggle_power(h: HWND) {
     let on = with(|a| a.s.status.is_some()).unwrap_or(false);
-    // Laptop MSI có đường đọc và chỉnh quạt riêng, không cần PawnIO.
-    if !on && !fancore::hw::pawnio_dll().exists() && !fancore::msi::msi_laptop() {
+    // Laptop đã biết có đường đọc và chỉnh quạt riêng, không cần PawnIO.
+    if !on && !fancore::hw::pawnio_dll().exists() && !fancore::lenovo::known_laptop() {
         return alert(h, "Máy này chưa cài PawnIO, driver để đọc cảm biến và chỉnh quạt.\n\nHãy tải bản cài ở pawnio.eu, cài xong rồi bấm bật lại.");
     }
     let Some((button, exe, args)) = with(|a| {
@@ -340,12 +340,16 @@ unsafe fn switch_tab(h: HWND, tab: usize) {
     redraw(h, RIGHT_AREA, 0.0);
 }
 /// Tên nút chế độ cho trình đọc màn hình.
-fn mode_label(tab: usize, i: usize) -> String { format!("Chế độ quạt {}: {}", KINDS[tab].name, KINDS[tab].modes[i].1) }
+fn mode_label(tab: usize, i: usize) -> String {
+    let name = if tab == LAPTOP && i == 2 && fancore::lenovo::lenovo_laptop() { "Hiệu năng" } else { KINDS[tab].modes[i].1 };
+    format!("Chế độ quạt {}: {name}", KINDS[tab].name)
+}
 unsafe fn choose_mode(h: HWND, i: usize) {
     // Lần đầu đổi chế độ của laptop thì hỏi chủ máy.
-    let ask = with(|a| (a.s.which() == LAPTOP && i > 0 && a.s.enabled(MODE + i)).then(|| format!("{}.lok", a.log))).flatten();
-    if let Some(ok) = ask.filter(|p| !std::path::Path::new(p).exists()) {
-        let text = "Chỉnh quạt laptop MSI là tính năng thử nghiệm, chưa được thử trên nhiều máy.\n\nApp chỉ đổi giữa các chế độ có sẵn của MSI và trả lại như cũ khi dừng. Hãy đóng MSI Center trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?";
+    let ask = with(|a| (a.s.which() == LAPTOP && i > 0 && a.s.enabled(MODE + i)).then(|| (format!("{}.lok", a.log), a.s.lenovo))).flatten();
+    if let Some((ok, lenovo)) = ask.filter(|p| !std::path::Path::new(&p.0).exists()) {
+        let (maker, tool) = if lenovo { ("Lenovo", "Lenovo Vantage") } else { ("MSI", "MSI Center") };
+        let text = &format!("Chỉnh quạt laptop {maker} là tính năng thử nghiệm, chưa được thử trên nhiều máy.\n\nApp chỉ đổi giữa các chế độ có sẵn của {maker} và trả lại như cũ khi dừng. Hãy đóng {tool} trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?");
         if MessageBoxW(h, wide(text).as_ptr(), wide("Chỉnh quạt laptop").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES { return }
         let _ = std::fs::write(&ok, "1");
     }
@@ -650,7 +654,7 @@ fn main() {
         for (after, b) in [(POWER, TAB), (TAB, TAB + 1)] { SetWindowPos(buttons[b], buttons[after], 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
         let (art, spots) = Art::new(&devices, &machine);
         let mut s = State {
-            status, live: system.read(), health: devices::health(), info, devices, machine, spots, io: ports::latest(false), fans, tab: CPU, busy: false,
+            status, live: system.read(), health: devices::health(), info, devices, machine, lenovo: fancore::lenovo::lenovo_laptop(), spots, io: ports::latest(false), fans, tab: CPU, busy: false,
             yaw: 0.0, pitch: 0.0, spin: 0.0, disc: false, zoom: 1.0, lid: 0.0, rotor: 0.0, blur: 0.0, plugged: [0.0; DEVS], looks: [Look::default(); COUNT], shown: 0, hot: None,
             editing: false, knob: None,
         };

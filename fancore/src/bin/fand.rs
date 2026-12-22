@@ -5,11 +5,11 @@
 //! và quạt ở cổng đó qua được bước thử.
 //! Tiến trình chính canh tiến trình con `worker`. Con chết hoặc treo thì trả quạt về BIOS.
 //! Quạt VGA mặc định do driver tự chỉnh; chỉ khi người dùng chọn chế độ khác (file `<log>.gmode`) app mới ghi vào card.
-//! Laptop MSI đã biết: đổi chế độ có sẵn của máy theo file `<log>.lmode`; mặc định không ghi gì.
+//! Laptop MSI và Lenovo đã biết: đổi chế độ có sẵn của máy theo file `<log>.lmode`; mặc định không ghi gì.
 //! Mọi lệnh tới card chạy ở luồng riêng, để driver VGA chậm hay treo không làm trễ quạt CPU.
 #![windows_subsystem = "windows"]
 use fancore::pilot::{chosen, tested, Floor, Trial, Verdict};
-use fancore::{custom_default, gpu::{FanControl, Gpu}, gpufan::{GpuFan, Marker, Report}, hw::{program_files, Cpu}, msi::{self, msi_laptop, Laptop, LaptopFan, Memory, Setting}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
+use fancore::{custom_default, gpu::{FanControl, Gpu}, gpufan::{GpuFan, Marker, Report}, hw::{program_files, Cpu}, lenovo::{known_laptop, Laptop}, msi::{self, LaptopFan, Memory, Setting}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -242,9 +242,9 @@ impl Memory for LaptopMemory {
 struct LaptopSeen { beat: u64, rpm: f32, report: msi::Report }
 struct LaptopThread { seen: Arc<Mutex<LaptopSeen>>, stop: Sender<()>, done: Receiver<bool> }
 
-/// Đọc và chỉnh quạt laptop MSI mỗi 2 giây ở luồng riêng. Máy khác thì không làm gì.
+/// Đọc và chỉnh quạt laptop mỗi 2 giây ở luồng riêng. Máy khác thì không làm gì.
 fn watch_laptop(log: Log) -> Option<LaptopThread> {
-    if !msi_laptop() { return None }
+    if !known_laptop() { return None }
     let seen = Arc::new(Mutex::new(LaptopSeen { beat: 0, rpm: f32::NAN, report: msi::Report { mode: "may", state: "none", temp: f32::NAN } }));
     let out = seen.clone();
     let (stop, stopped) = channel::<()>();
@@ -261,7 +261,7 @@ fn watch_laptop(log: Log) -> Option<LaptopThread> {
             // Dịch vụ WMI có thể chưa sẵn sàng lúc mới mở máy: thử lại mỗi 30 giây.
             if laptop.is_none() && !forever && beat % 15 == 0 {
                 match Laptop::open() {
-                    Ok(l) => { log.line(&format!("worker: laptop MSI, firmware {}", l.firmware)); (laptop, lost) = (Some(l), 0) }
+                    Ok(l) => { log.line(&format!("worker: laptop {}", l.name())); (laptop, lost) = (Some(l), 0) }
                     Err(e) => { forever = e.forever; log.line(&format!("worker: chưa chỉnh được quạt laptop: {}", e.why)) }
                 }
             }
@@ -269,7 +269,7 @@ fn watch_laptop(log: Log) -> Option<LaptopThread> {
             let dt = (now - last).as_secs_f32();
             last = now;
             let saved = std::fs::metadata(&mode_file).and_then(|m| m.modified()).ok();
-            let report = fan.step(dt, laptop.as_ref().map(|l| l as &dyn msi::Ec), &read_small(&mode_file), saved, &memory);
+            let report = fan.step(dt, laptop.as_ref().map(|l| l as &dyn msi::Panel), &read_small(&mode_file), saved, &memory);
             for n in fan.notes() { log.line(&format!("worker: {n}")) }
             let rpm = laptop.as_ref().map_or(f32::NAN, |l| l.rpm());
             beat += 1;
@@ -280,7 +280,7 @@ fn watch_laptop(log: Log) -> Option<LaptopThread> {
             let _ = ready.send(());
             if stopped.recv_timeout(Duration::from_secs(2)) != Err(RecvTimeoutError::Timeout) { break }
         }
-        let clean = fan.stop(laptop.as_ref().map(|l| l as &dyn msi::Ec), &memory, || std::thread::sleep(Duration::from_millis(150)));
+        let clean = fan.stop(laptop.as_ref().map(|l| l as &dyn msi::Panel), &memory, || std::thread::sleep(Duration::from_millis(150)));
         for n in fan.notes() { log.line(&format!("worker: {n}")) }
         let _ = finished.send(clean);
     });
@@ -296,7 +296,7 @@ fn give_back_laptop(log: Log) {
         let mut fan = LaptopFan::new(&memory);
         let clean = (0..6).any(|_| {
             let laptop = Laptop::open().ok();
-            let done = fan.stop(laptop.as_ref().map(|l| l as &dyn msi::Ec), &memory, || std::thread::sleep(Duration::from_millis(150)));
+            let done = fan.stop(laptop.as_ref().map(|l| l as &dyn msi::Panel), &memory, || std::thread::sleep(Duration::from_millis(150)));
             if !done { std::thread::sleep(Duration::from_millis(500)) }
             done
         });
@@ -381,8 +381,8 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
     std::thread::spawn(watch_session);
     let cpu = match Cpu::open() {
         Ok(c) => Some(c),
-        // Laptop MSI có đường đọc riêng, không cần PawnIO.
-        Err(e) if msi_laptop() => { log.line(&format!("worker: không đọc được cảm biến CPU, dùng số của laptop: {e}")); None }
+        // Laptop đã biết có đường đọc riêng, không cần PawnIO.
+        Err(e) if known_laptop() => { log.line(&format!("worker: không đọc được cảm biến CPU, dùng số của laptop: {e}")); None }
         Err(e) => { log.line(&format!("lỗi: {e}")); return 2 }
     };
     let laptop = watch_laptop(Log(log.0.clone()));

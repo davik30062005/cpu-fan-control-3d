@@ -106,7 +106,7 @@ Try the program in Driver mode first and watch the temperatures. Then choose one
 
 ## MSI laptop fan (experimental)
 
-**Status: never run on a real laptop. Tested only with simulated hardware.** New in version 0.5.0.
+**Status: one Cyborg 14 owner reports that the fan follows the app. Details and a log are still missing.** All other tests used simulated hardware. New in version 0.5.0.
 
 On a supported MSI laptop the first tab is "Quạt laptop" (laptop fan). It switches between modes that are already built into the laptop. You cannot set a percentage or draw a curve.
 
@@ -123,6 +123,25 @@ On a supported MSI laptop the first tab is "Quạt laptop" (laptop fan). It swit
 - **Hand-back:** the program saves the original mode in `laptop.txt` in `C:\Program Files\CPU Fan Control 3D` before the first change. It puts the mode back when you choose "Theo máy", when fan control stops, and after a crash or freeze of its worker.
 - **If the laptop does not follow, or other software keeps changing the mode,** the program gives up after three tries and restores the original mode.
 - **If something looks wrong:** press "Dừng chỉnh quạt" and restart the laptop.
+
+Please report your result, good or bad, in an issue, with the last lines of `quat.log`.
+
+## Lenovo IdeaPad Gaming 3 fan (experimental)
+
+**Status: never run on a real Lenovo laptop. Tested only with simulated hardware.** New in version 0.6.0.
+
+On an IdeaPad Gaming 3 the "Quạt laptop" tab switches between the same modes as the Fn+Q keys. You cannot set a percentage or draw a curve.
+
+| Mode | What it does |
+|---|---|
+| Theo máy (the default) | The laptop controls its fan. The program writes nothing. |
+| Êm (quiet) | The battery saving mode of Lenovo. Less noise, and a slower laptop. |
+| Hiệu năng (performance) | The performance mode of Lenovo. The fan, and also the processor, work harder. This is not a "fan only" maximum. On battery the program keeps the balanced mode. |
+
+- **Which laptops:** only laptops whose name contains "IdeaPad Gaming 3" and that report support for changing the mode. The mode numbers are documented for the 15ACH6. Other generations may differ.
+- **Close Lenovo Vantage, and do not press Fn+Q, while a mode is chosen here.** They change the same setting. After three such changes the program gives up and restores the original mode.
+- **Quiet and hot:** if the CPU stays at 90 °C or more for about 4 seconds, the laptop goes to balanced until it is cool again. If the laptop does not report its temperature, this check does not work.
+- The first question, the hand-back and the file `laptop.txt` work as described for MSI laptops. PawnIO is not needed for the laptop fan.
 
 Please report your result, good or bad, in an issue, with the last lines of `quat.log`.
 
@@ -155,7 +174,8 @@ The rows marked as tested were checked on a real computer. Everything else is wr
 | Other motherboards | Not tested |
 | DDR5 memory temperature | Tested (reading), on the same computer |
 | DDR4 memory temperature | Not tested |
-| MSI Cyborg 14 and Creator M14 laptop fan | Experimental. Not tested on a real laptop |
+| MSI Cyborg 14 and Creator M14 laptop fan | Experimental. One Cyborg 14 owner reports that it works. Not checked by the author |
+| Lenovo IdeaPad Gaming 3 laptop fan | Experimental. Not tested on a real laptop |
 | Other laptops | Not tested. No fan control |
 | Windows 10 | Not tested |
 
@@ -166,7 +186,7 @@ If your computer is in the "not tested" group, the program may show wrong number
 ## What it cannot do
 
 - The graphics card fan is changed only in a mode other than Driver, and only on cards that the program can set. See "Graphics card fan".
-- Laptop fans cannot be set, except the experimental modes for two MSI laptops. See "MSI laptop fan (experimental)".
+- Laptop fans cannot be set, except the experimental modes for two MSI laptops and the Lenovo IdeaPad Gaming 3. See the two laptop sections above.
 - USB sockets are not reported, because Windows does not say which socket a USB device is in.
 - It changes only one motherboard port: the one used as the CPU fan. For the other ports it only shows the speed, where the chip reports it.
 
@@ -189,7 +209,8 @@ The window is in Vietnamese for now. The main words are:
 | Tối đa | Maximum | Fan always at 100% (can be loud) |
 | Tùy chỉnh | Custom | Uses your own fan curve |
 | Theo card | Driver | Graphics card fan: the driver controls it; the program writes nothing (default) |
-| Quạt laptop | Laptop fan | Fan modes of a supported MSI laptop |
+| Quạt laptop | Laptop fan | Fan modes of a supported laptop |
+| Hiệu năng | Performance | Lenovo laptop: the performance mode of the laptop |
 | Theo máy | Laptop default | The laptop controls its own fan; the program writes nothing (default) |
 | Quạt VGA | Graphics card fan | Quiet, Standard, Cool, Maximum and Custom, as above, for the graphics card fan |
 | Góc nhìn | View angle | Front, tilted, back and rear ports views of the 3D board |

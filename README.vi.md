@@ -64,7 +64,7 @@ Nút này mở danh sách các cổng quạt mà chương trình chỉnh đượ
 
 ## Quạt laptop MSI (thử nghiệm)
 
-**Tình trạng: chưa từng chạy trên laptop thật, mới thử bằng phần cứng giả lập.** Có từ bản 0.5.0.
+**Tình trạng: một chủ máy Cyborg 14 báo là quạt đã làm theo app, nhưng chưa có chi tiết và nhật ký.** Các lần thử khác đều dùng phần cứng giả lập. Có từ bản 0.5.0.
 
 Trên laptop MSI được hỗ trợ, thẻ đầu tiên là "Quạt laptop". Chương trình chỉ đổi giữa các chế độ có sẵn trong máy, không đặt được % và không vẽ được đường quạt.
 
@@ -81,6 +81,25 @@ Trên laptop MSI được hỗ trợ, thẻ đầu tiên là "Quạt laptop". Ch
 - **Trả lại như cũ:** chương trình lưu chế độ ban đầu vào `laptop.txt` trong `C:\Program Files\CPU Fan Control 3D` trước khi đổi. Nó trả lại khi bạn chọn "Theo máy", khi dừng chỉnh quạt, và khi tiến trình con bị lỗi hoặc treo.
 - **Máy không làm theo, hoặc phần mềm khác cứ đổi lại:** sau ba lần thử, chương trình thôi và trả lại chế độ ban đầu.
 - **Thấy có gì lạ:** bấm "Dừng chỉnh quạt" rồi khởi động lại máy.
+
+Hãy báo kết quả, tốt hay xấu, trong mục Issues, kèm các dòng cuối của `quat.log`.
+
+## Quạt laptop Lenovo IdeaPad Gaming 3 (thử nghiệm)
+
+**Tình trạng: chưa từng chạy trên laptop Lenovo thật, mới thử bằng phần cứng giả lập.** Có từ bản 0.6.0.
+
+Trên IdeaPad Gaming 3, thẻ "Quạt laptop" đổi giữa đúng các chế độ của phím Fn+Q. Không đặt được % và không vẽ được đường quạt.
+
+| Chế độ | Tác dụng |
+|---|---|
+| Theo máy (mặc định) | Máy tự chỉnh quạt. Chương trình không ghi gì. |
+| Êm | Chế độ tiết kiệm của Lenovo: ít ồn hơn, máy chậm hơn. |
+| Hiệu năng | Chế độ hiệu năng của Lenovo: quạt và cả bộ xử lý đều chạy mạnh hơn, không phải chỉ riêng quạt. Khi dùng pin, chương trình giữ mức cân bằng. |
+
+- **Máy nào dùng được:** chỉ laptop có tên chứa "IdeaPad Gaming 3" và tự báo là đổi được chế độ. Số của từng chế độ được ghi trong tài liệu cho bản 15ACH6; đời khác có thể khác.
+- **Đang chọn chế độ ở đây thì hãy đóng Lenovo Vantage và đừng bấm Fn+Q,** vì chúng cùng đổi một cài đặt. Sau ba lần bị đổi, chương trình thôi và trả lại chế độ ban đầu.
+- **Đang êm mà nóng:** CPU từ 90 °C trở lên khoảng 4 giây thì máy về cân bằng cho tới khi nguội. Máy không báo nhiệt độ thì phần này không hoạt động.
+- Câu hỏi lần đầu, việc trả lại như cũ và file `laptop.txt` giống như với laptop MSI. Quạt laptop không cần PawnIO.
 
 Hãy báo kết quả, tốt hay xấu, trong mục Issues, kèm các dòng cuối của `quat.log`.
 
@@ -113,7 +132,8 @@ Các dòng được ghi là đã thử được kiểm tra trên máy thật. C�
 | Main khác | Chưa thử |
 | Nhiệt độ RAM DDR5 | Đã thử (đọc số), trên cùng máy |
 | Nhiệt độ RAM DDR4 | Chưa thử |
-| Quạt laptop MSI Cyborg 14 và Creator M14 | Thử nghiệm. Chưa thử trên laptop thật |
+| Quạt laptop MSI Cyborg 14 và Creator M14 | Thử nghiệm. Một chủ máy Cyborg 14 báo là chạy được, tác giả chưa kiểm tra |
+| Quạt laptop Lenovo IdeaPad Gaming 3 | Thử nghiệm. Chưa thử trên laptop thật |
 | Laptop khác | Chưa thử. Không chỉnh được quạt |
 | Windows 10 | Chưa thử |
 
@@ -124,7 +144,7 @@ Nếu máy của bạn nằm trong nhóm "chưa thử", chương trình có th�
 ## Những việc chương trình không làm được
 
 - Quạt card đồ họa (từ bản 0.4.0): mở thẻ "Quạt VGA" để chọn chế độ. Mặc định là "Theo card": driver tự chỉnh, chương trình không đụng vào. Ở chế độ khác, quạt không chạy dưới 40% và chạy 100% khi card từ 85 °C. Card không làm theo thì chương trình trả quạt cho driver. Mới thử thật trên AMD Radeon RX 580. Card AMD RX 5000 trở lên, NVIDIA và Intel hiện chỉ xem được, chưa chỉnh được.
-- Không chỉnh được quạt laptop, trừ các chế độ thử nghiệm cho hai dòng máy MSI. Xem mục "Quạt laptop MSI (thử nghiệm)".
+- Không chỉnh được quạt laptop, trừ các chế độ thử nghiệm cho hai dòng máy MSI và Lenovo IdeaPad Gaming 3. Xem hai mục về quạt laptop ở trên.
 - Không báo được cổng USB, vì Windows không cho biết thiết bị USB cắm ở lỗ nào.
 - Chương trình chỉ chỉnh một cổng: cổng dùng làm quạt CPU. Các cổng khác chỉ được hiện tốc độ, nếu chip có báo.
 

@@ -118,6 +118,8 @@ pub struct State {
     pub info: Info,
     pub devices: Devices,
     pub machine: Machine,
+    /// Laptop Lenovo app biết chỉnh: chế độ thứ ba là hiệu năng, không phải quạt tối đa.
+    pub lenovo: bool,
     /// Vị trí các thứ trên hình dự phòng; None là đang dùng ảnh main có sẵn.
     pub spots: Option<Spots>,
     pub io: Arc<Ports>,
@@ -253,6 +255,8 @@ impl State {
     /// Loại quạt của một thẻ: trên laptop thì thẻ đầu là quạt của máy.
     pub fn kind(&self, tab: usize) -> usize { if tab == CPU && self.machine.laptop { LAPTOP } else { tab } }
     pub fn which(&self) -> usize { self.kind(self.tab) }
+    /// Tên chế độ hiện ra.
+    pub fn mode_name(&self, which: usize, i: usize) -> &'static str { if which == LAPTOP && self.lenovo && i == 2 { "Hiệu năng" } else { KINDS[which].modes[i].1 } }
     fn lap(&self) -> Lap { self.status.as_ref().map_or(Lap::None, |s| s.lap) }
     /// Sáu nút chế độ có bấm được không: quạt VGA chỉ chỉnh được khi fand đang chạy và card cho phép.
     fn ready(&self) -> bool { match self.which() { CPU => true, LAPTOP => laptop_ready(self.status.as_ref()), _ => vga_ready(self.status.as_ref()) } }
@@ -822,9 +826,15 @@ impl State {
         if self.which() == LAPTOP {
             return match (self.status.is_some(), self.lap()) {
                 (false, _) => (MUTED, "Hãy bấm Bật chỉnh quạt trước, rồi mới chọn được chế độ.".into()),
-                (_, Lap::None) => (MUTED, "App chưa hỗ trợ quạt của laptop này. Hãy dùng phần mềm của hãng, như MSI Center.".into()),
+                (_, Lap::None) => (MUTED, "App chưa hỗ trợ quạt của laptop này. Hãy dùng phần mềm của hãng, như MSI Center hoặc Lenovo Vantage.".into()),
+                (_, Lap::Bad) if fan.wait == 0 && self.lenovo => (HOT, "Máy không làm theo, hoặc Fn+Q, Lenovo Vantage đang đổi chế độ. Chọn lại để thử lại.".into()),
                 (_, Lap::Bad) if fan.wait == 0 => (HOT, "Máy không làm theo, có thể MSI Center đang chỉnh. Đóng MSI Center rồi chọn lại.".into()),
                 (_, Lap::Hot) if name == "em" => (HOT, "CPU đang nóng nên tạm bỏ chế độ êm. Máy nguội thì tự êm lại.".into()),
+                _ if self.lenovo => (MUTED, match name {
+                    "em" => "Chế độ tiết kiệm của Lenovo: quạt nhỏ hơn, máy chậm hơn. CPU từ 90 °C thì tự bỏ, nếu đọc được nhiệt độ.".into(),
+                    "toida" => "Chế độ hiệu năng của Lenovo: máy và quạt đều chạy mạnh hơn. Khi dùng pin thì giữ mức cân bằng.".into(),
+                    _ => "Máy tự chỉnh quạt, app không đụng vào. Fn+Q vẫn dùng như thường.".into(),
+                }),
                 _ => (MUTED, match name {
                     "em" => "Chế độ êm của MSI: quạt nhỏ hơn, máy ấm hơn và có thể chậm hơn. CPU từ 90 °C thì tự bỏ.".into(),
                     "toida" => "Cooler Boost: quạt chạy hết cỡ, rất ồn.".into(),
@@ -953,10 +963,10 @@ impl State {
         for (i, s) in [(EDIT, if self.editing { "Xong" } else { "Sửa đường quạt" }), (RESET, "Về mặc định")] {
             if self.has_control(i) { w.put(CONTROLS[i], BODY, TEXT, DT_CENTER, s) }
         }
-        for (i, m) in KINDS[self.which()].modes.iter().enumerate().filter(|m| !m.1.0.is_empty()) {
+        for (i, _) in KINDS[self.which()].modes.iter().enumerate().filter(|m| !m.1.0.is_empty()) {
             let [x0, y0, x1, _] = CONTROLS[MODE + i];
             let color = match (self.ready(), i == self.chosen()) { (true, true) => TEXT, (true, false) => 0xC4C4C4, (false, true) => MUTED, (false, false) => 0x5A5A5A };
-            w.put([x0, y0 + 64.0, x1, y0 + 88.0], BODY, color, DT_CENTER, m.1);
+            w.put([x0, y0 + 64.0, x1, y0 + 88.0], BODY, color, DT_CENTER, self.mode_name(self.which(), i));
         }
         let (color, line) = self.explain();
         w.put([856.0, 800.0, 1496.0, 824.0], SMALL, color, DT_LEFT, &line);
@@ -1023,7 +1033,7 @@ mod tests {
         });
         State {
             status, live: Live { cpu_mhz: n, cores: vec![], cpu_load: n, ram: n, disk: n, gpu_mhz: n, vram_mhz: n, gpu_load: n, gpu_temp: 62.0, gpu_fan: 45.0 },
-            health: vec![], info: Info::default(), machine: Machine::new("", &devices), devices, spots: None, io: Default::default(),
+            health: vec![], info: Info::default(), machine: Machine::new("", &devices), lenovo: false, devices, spots: None, io: Default::default(),
             fans: [FanSet::new(CPU, 2), FanSet::new(VGA, 5), FanSet::new(LAPTOP, 0)], tab: VGA, busy: false, yaw: 0.0, pitch: 0.0, spin: 0.0, disc: false, zoom: 1.0, lid: 0.0, rotor: 0.0, blur: 0.0,
             plugged: [0.0; DEVS], looks: [Look::default(); COUNT], shown: 0, hot: None, editing: false, knob: None,
         }
@@ -1050,6 +1060,9 @@ mod tests {
             if let Some(t) = &mut s.status { t.lap = lap }
             assert_eq!((MODE..EDIT).map(|i| s.has_control(i)).collect::<Vec<_>>(), [true, true, true, false, false, false]);
             assert!((MODE..EDIT).all(|i| s.enabled(i) == on) && !s.has_control(EDIT) && s.chosen() == 0, "{lap:?}");
+            assert_eq!(s.mode_name(LAPTOP, 2), "Tối đa");
+            s.lenovo = true;
+            assert_eq!((s.mode_name(LAPTOP, 1), s.mode_name(LAPTOP, 2), s.mode_name(CPU, 2)), ("Êm", "Hiệu năng", "Chuẩn"));
             s.tab = VGA;
             assert!((MODE..EDIT).all(|i| s.has_control(i)));
         }

@@ -25,18 +25,20 @@ const TRIES: u32 = 3;
 const CALM_SECS: f32 = 60.0;
 
 #[derive(Debug, Default, PartialEq)]
-struct Machine { maker: String, chassis: u8 }
-/// Chỉ lấy hãng và loại vỏ từ bảng SMBIOS.
-fn machine(t: &[u8]) -> Machine {
+pub(crate) struct Machine { pub maker: String, pub name: String, pub bios: String, pub chassis: u8 }
+/// Chỉ lấy hãng, tên máy, bản BIOS và loại vỏ từ bảng SMBIOS.
+pub(crate) fn machine(t: &[u8]) -> Machine {
     let (mut m, mut at, mut seen) = (Machine::default(), 0, [false; 4]);
     while let Some(&len) = t.get(at + 1) {
         let (kind, len) = (t[at], len as usize);
         if len < 4 || at + len > t.len() || kind == 127 { break }
         let s = &t[at..at + len];
         let end = t[at + len..].windows(2).position(|w| w == [0, 0]).map_or(t.len(), |p| at + len + p);
+        let text = |o: usize| s.get(o).filter(|n| **n > 0).and_then(|n| t[at + len..end].split(|c| *c == 0).nth(*n as usize - 1)).map(clean).unwrap_or_default();
         if kind < 4 && !std::mem::replace(&mut seen[kind as usize], true) {
             match kind {
-                1 => m.maker = s.get(4).filter(|n| **n > 0).and_then(|n| t[at + len..end].split(|c| *c == 0).nth(*n as usize - 1)).map(clean).unwrap_or_default(),
+                0 => m.bios = text(5),
+                1 => (m.maker, m.name) = (text(4), text(6)),
                 3 => m.chassis = s.get(5).map_or(0, |c| c & 0x7F),
                 _ => {}
             }
@@ -46,8 +48,9 @@ fn machine(t: &[u8]) -> Machine {
     m
 }
 fn clean(b: &[u8]) -> String { b.iter().filter(|c| (32..127).contains(*c)).map(|c| *c as char).collect::<String>().trim().into() }
-fn is_msi_laptop(m: &Machine) -> bool { m.maker.to_ascii_lowercase().starts_with("micro-star") && matches!(m.chassis, 8..=10 | 14 | 31 | 32) }
-fn smbios() -> Vec<u8> {
+pub(crate) fn is_portable(m: &Machine) -> bool { matches!(m.chassis, 8..=10 | 14 | 31 | 32) }
+fn is_msi_laptop(m: &Machine) -> bool { m.maker.to_ascii_lowercase().starts_with("micro-star") && is_portable(m) }
+pub(crate) fn smbios() -> Vec<u8> {
     #[link(name = "kernel32")]
     extern "system" { fn GetSystemFirmwareTable(sig: u32, id: u32, buf: *mut u8, n: u32) -> u32; }
     let sig = u32::from_be_bytes(*b"RSMB");
@@ -116,16 +119,35 @@ fn rpm(p: &Pack) -> f32 {
 
 /// Thứ app đổi: chế độ quạt và Cooler Boost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Setting { mode: u8, boost: bool }
+pub struct Setting { pub(crate) mode: u8, pub(crate) boost: bool }
 impl Setting {
     pub fn text(self) -> String { format!("{:02X} {}\n", self.mode, self.boost as u8) }
     /// Đọc file đánh dấu. Hỏng thì coi như máy vốn tự động.
     pub fn parse(s: &str) -> Setting {
-        let read = || { let (m, b) = s.trim().split_once(' ')?; Some(Setting { mode: u8::from_str_radix(m, 16).ok().filter(|m| known_mode(*m))?, boost: match b { "0" => false, "1" => true, _ => return None } }) };
+        let read = || { let (m, b) = s.trim().split_once(' ')?; Some(Setting { mode: u8::from_str_radix(m, 16).ok().filter(|m| known_mode(*m) || (1..=3).contains(m))?, boost: match b { "0" => false, "1" => true, _ => return None } }) };
         read().unwrap_or(Setting { mode: AUTO, boost: false })
     }
 }
 fn known_mode(m: u8) -> bool { matches!(m, AUTO | SILENT | ADVANCED) }
+
+/// Phần khác nhau giữa các hãng laptop.
+pub trait Panel {
+    fn temp(&self) -> Option<f32>;
+    fn now(&self) -> Result<Setting, String>;
+    fn put(&self, now: Setting, want: Setting) -> Result<(), String>;
+    /// Trạng thái ứng với tên chế độ; `hot` là đang quá nóng để chạy êm.
+    fn want(&self, mode: &str, hot: bool) -> Setting;
+    fn known(&self, s: Setting) -> bool;
+    /// Không đọc được nhiệt độ thì có phải bỏ chế độ êm không.
+    fn needs_temp(&self) -> bool { true }
+}
+impl<T: Ec> Panel for T {
+    fn temp(&self) -> Option<f32> { self.get(CPU_TEMP).ok().filter(|t| (1..=110).contains(t)).map(f32::from) }
+    fn now(&self) -> Result<Setting, String> { read(self).map(|r| r.0) }
+    fn put(&self, _: Setting, want: Setting) -> Result<(), String> { let (now, raw) = read(self)?; write(self, now, raw, want) }
+    fn want(&self, mode: &str, hot: bool) -> Setting { Setting { mode: if mode == "em" && !hot { SILENT } else { AUTO }, boost: mode == "toida" } }
+    fn known(&self, s: Setting) -> bool { known_mode(s.mode) }
+}
 
 /// File nhớ trạng thái gốc; còn file nghĩa là app chưa trả quạt.
 pub trait Memory {
@@ -168,7 +190,7 @@ impl LaptopFan {
     pub fn notes(&mut self) -> Vec<String> { std::mem::take(&mut self.notes) }
 
     /// Gọi đều đặn, cách nhau `dt` giây. `wanted` là nội dung file chế độ, `saved` là lúc nó được lưu.
-    pub fn step(&mut self, dt: f32, ec: Option<&dyn Ec>, wanted: &str, saved: Option<SystemTime>, memory: &dyn Memory) -> Report {
+    pub fn step(&mut self, dt: f32, ec: Option<&dyn Panel>, wanted: &str, saved: Option<SystemTime>, memory: &dyn Memory) -> Report {
         let dt = if dt.is_finite() { dt.clamp(0.0, 5.0) } else { 0.0 };
         let name = wanted.trim();
         // File trống (đang ghi dở) thì giữ chế độ đang dùng; trống hoặc lạ từ đầu là để máy tự lo.
@@ -178,8 +200,8 @@ impl LaptopFan {
         }
         if self.bad.is_some_and(|at| at != saved) { (self.bad, self.misses) = (None, 0) }
         let Some(ec) = ec else { return Report { mode: self.mode, state: "none", temp: f32::NAN } };
-        let temp = ec.get(CPU_TEMP).ok().filter(|t| (1..=110).contains(t)).map(f32::from);
-        if self.mode == "em" { self.watch_heat(dt, temp) }
+        let temp = ec.temp();
+        if self.mode == "em" { self.watch_heat(dt, temp, ec.needs_temp()) }
         if !self.restore && self.mode != "may" && self.bad.is_none() {
             if let Err(e) = self.drive(dt, ec, memory) {
                 self.notes.push(format!("quạt laptop: {e}"));
@@ -196,22 +218,22 @@ impl LaptopFan {
     }
 
     /// Chế độ êm: nóng, hoặc không đọc được nhiệt độ, thì tạm về tự động.
-    fn watch_heat(&mut self, dt: f32, temp: Option<f32>) {
-        let turn = if self.hot { temp.is_some_and(|t| t <= COOL) } else { temp.is_none_or(|t| t >= HOT) };
+    fn watch_heat(&mut self, dt: f32, temp: Option<f32>, needed: bool) {
+        let turn = if self.hot { temp.is_some_and(|t| t <= COOL) } else { temp.map_or(needed, |t| t >= HOT) };
         self.heat_for = if turn { self.heat_for + dt } else { 0.0 };
         if self.heat_for >= if self.hot { COOL_SECS } else { HOT_SECS } {
             (self.hot, self.heat_for) = (!self.hot, 0.0);
             self.notes.push(format!("quạt laptop: {}", if self.hot { "CPU nóng hoặc mất số đo, tạm bỏ chế độ êm" } else { "CPU đã nguội, êm trở lại" }));
         }
     }
-    fn drive(&mut self, dt: f32, ec: &dyn Ec, memory: &dyn Memory) -> Result<(), String> {
-        let (now, raw) = read(ec)?;
+    fn drive(&mut self, dt: f32, ec: &dyn Panel, memory: &dyn Memory) -> Result<(), String> {
+        let now = ec.now()?;
         if self.original.is_none() {
-            if !known_mode(now.mode) { return Err(format!("chế độ quạt đang là 0x{:02X}, app không biết nên không đụng vào", now.mode)) }
+            if !ec.known(now) { return Err(format!("chế độ quạt đang là 0x{:02X}, app không biết nên không đụng vào", now.mode)) }
             if !memory.save(Some(now)) { return Err("không ghi được file nhớ trạng thái gốc".into()) }
             self.original = Some(now);
         }
-        let want = Setting { mode: if self.mode == "em" && !self.hot { SILENT } else { AUTO }, boost: self.mode == "toida" };
+        let want = ec.want(self.mode, self.hot);
         if now == want {
             self.applied = Some(want);
             self.calm += dt;
@@ -226,13 +248,15 @@ impl LaptopFan {
             if self.misses >= TRIES { return Ok(()) }
         }
         self.applied = Some(want);
-        write(ec, now, raw, want)
+        ec.put(now, want)
     }
     /// Một lần thử trả máy về trạng thái gốc. true khi đã đọc lại đúng.
-    fn give_back(&mut self, ec: &dyn Ec, memory: &dyn Memory) -> bool {
+    fn give_back(&mut self, ec: &dyn Panel, memory: &dyn Memory) -> bool {
         self.applied = None;
         let Some(original) = self.original else { self.release_fails = 0; return true };
-        let r = read(ec).and_then(|(now, raw)| if now == original { Ok(true) } else { write(ec, now, raw, original).map(|_| false) });
+        // File nhớ hỏng: về chế độ tự động của máy.
+        let original = if ec.known(original) { original } else { ec.want("em", true) };
+        let r = ec.now().and_then(|now| if now == original { Ok(true) } else { ec.put(now, original).map(|_| false) });
         match r {
             Ok(true) if memory.save(None) => {
                 self.notes.push("quạt laptop: đã trả quạt cho máy".into());
@@ -247,17 +271,17 @@ impl LaptopFan {
         false
     }
     /// Trả quạt trước khi thoát.
-    pub fn stop(&mut self, ec: Option<&dyn Ec>, memory: &dyn Memory, pause: impl Fn()) -> bool {
+    pub fn stop(&mut self, ec: Option<&dyn Panel>, memory: &dyn Memory, pause: impl Fn()) -> bool {
         let Some(ec) = ec else { return !self.holding() };
         (0..8).any(|i| { if i > 0 { pause() } self.give_back(ec, memory) })
     }
 }
 /// Đọc trạng thái, kèm nguyên byte chứa bit Cooler Boost để giữ các bit khác.
-fn read(ec: &dyn Ec) -> Result<(Setting, u8), String> {
+fn read<T: Ec + ?Sized>(ec: &T) -> Result<(Setting, u8), String> {
     let (mode, raw) = (ec.get(FAN_MODE)?, ec.get(BOOST)?);
     Ok((Setting { mode, boost: raw & BOOST_BIT != 0 }, raw))
 }
-fn write(ec: &dyn Ec, now: Setting, raw: u8, want: Setting) -> Result<(), String> {
+fn write<T: Ec + ?Sized>(ec: &T, now: Setting, raw: u8, want: Setting) -> Result<(), String> {
     // Cooler Boost chỉ tắt sau khi đã đổi chế độ, và bật trước, để quạt không chậm đi giữa chừng.
     let boost = || if now.boost == want.boost { Ok(()) } else { ec.set(BOOST, if want.boost { raw | BOOST_BIT } else { raw & !BOOST_BIT }) };
     if want.boost { boost()? }

@@ -1,5 +1,5 @@
 //! WMI qua COM viết tay, tới giao diện MSI_ACPI của laptop MSI. Danh sách lệnh đóng kín trong `Call`;
-//! lệnh ghi duy nhất là `Set`, và chỉ `msi` được gọi nó.
+//! lệnh ghi duy nhất là `Set`, và chỉ `msi` được gọi nó. Laptop Lenovo: `Ask` chỉ hỏi, lệnh ghi duy nhất là `Zone::set_mode`.
 use crate::msi::Pack;
 use std::{ffi::c_void, ptr::{null, null_mut}};
 
@@ -76,6 +76,24 @@ impl Obj {
         std::mem::forget(o); // Var giữ và sẽ Release.
         self.put(name, &v)
     }
+    /// Kiểu của một thuộc tính (CIMTYPE).
+    fn kind(&self, name: &str) -> Result<i32, u32> {
+        let (n, mut v, mut t) = (Bstr::new(name), Var::new(), 0i32);
+        check(unsafe { self.f::<unsafe extern "system" fn(P, P, i32, *mut Var, *mut i32, P) -> i32>(4)(self.0, n.0, 0, &mut v, &mut t, null_mut()) })?;
+        Ok(t)
+    }
+    /// Đặt một số nhỏ đúng kiểu mà lệnh khai: 17 là uint8, 3 và 19 là số 32 bit.
+    fn put_small(&self, name: &str, x: u8) -> Result<(), u32> {
+        let mut v = Var::new();
+        v.vt = match self.kind(name)? { 17 => 17, 3 | 19 => 3, _ => return Err(0x80041005) };
+        v.val = x as usize as P;
+        self.put(name, &v)
+    }
+    fn number(&self, name: &str) -> Result<u32, u32> {
+        let v = self.get(name)?;
+        let x = v.val as usize;
+        match v.vt { 3 | 19 => Ok(x as u32), 2 | 18 => Ok(x as u16 as u32), 17 => Ok(x as u8 as u32), 11 => Ok((x as u16 != 0) as u32), _ => Err(0x80041005) }
+    }
     fn bytes(&self, name: &str) -> Result<Vec<u8>, u32> {
         let v = self.get(name)?;
         if v.vt != BYTES || v.val.is_null() { return Err(0x80041005) }
@@ -140,10 +158,14 @@ impl Space {
         if i.is_null() { return Ok(None) }
         Obj(i).spawn().map(Some)
     }
-    fn exec(&self, path: &str, method: &str, input: Option<&Obj>) -> Result<Obj, u32> {
+    fn exec(&self, path: &str, method: &str, input: Option<&Obj>) -> Result<Obj, u32> { self.run(path, method, input)?.ok_or(0x80041002) }
+    /// Gọi một lệnh. Lệnh không trả gì thì có thể không có đối tượng kết quả.
+    fn run(&self, path: &str, method: &str, input: Option<&Obj>) -> Result<Option<Obj>, u32> {
         let (a, m) = (Bstr::new(path), Bstr::new(method));
         type Exec = unsafe extern "system" fn(P, P, P, i32, P, P, *mut P, *const c_void) -> i32;
-        Obj::take(|p| unsafe { self.0.f::<Exec>(24)(self.0.0, a.0, m.0, 0, null_mut(), input.map_or(null_mut(), |o| o.0), p, null()) })
+        let mut p = null_mut();
+        check(unsafe { self.0.f::<Exec>(24)(self.0.0, a.0, m.0, 0, null_mut(), input.map_or(null_mut(), |o| o.0), &mut p, null()) })?;
+        Ok((!p.is_null()).then(|| Obj(p)))
     }
 }
 
@@ -184,10 +206,47 @@ impl Msi {
     }
 }
 
+/// Các lệnh hỏi laptop Lenovo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Ask { Supported, Mode, Speed(u8), Temp(u8) }
+const ZONE: &str = "LENOVO_GAMEZONE_DATA";
+const FAN: &str = "LENOVO_FAN_METHOD";
+/// Phiên WMI tới giao diện của Lenovo. Máy có thể thiếu phần đọc tốc độ quạt.
+pub(crate) struct Zone { space: Space, zone: (Obj, String), fan: Result<(Obj, String), u32> }
+impl Zone {
+    pub(crate) fn open() -> Result<Zone, u32> {
+        let space = Space::open(r"root\WMI")?;
+        let part = |name: &str| Ok((space.class(name)?, space.first(name)?));
+        let (zone, fan) = (part(ZONE)?, part(FAN));
+        Ok(Zone { space, zone, fan })
+    }
+    pub(crate) fn ask(&self, what: Ask) -> Result<u32, u32> {
+        let (part, method, arg, out) = match what {
+            Ask::Supported => (&self.zone, "IsSupportSmartFan", None, "Data"),
+            Ask::Mode => (&self.zone, "GetSmartFanMode", None, "Data"),
+            Ask::Speed(i) => (self.fan.as_ref().map_err(|e| *e)?, "Fan_GetCurrentFanSpeed", Some(("FanID", i)), "CurrentFanSpeed"),
+            Ask::Temp(i) => (self.fan.as_ref().map_err(|e| *e)?, "Fan_GetCurrentSensorTemperature", Some(("SensorID", i)), "CurrentSensorTemperature"),
+        };
+        let input = self.space.input(&part.0, method)?;
+        match (&input, arg) {
+            (Some(i), Some((name, x))) => i.put_small(name, x)?,
+            (None, None) => {}
+            _ => return Err(0x80041005), // Lệnh khai khác tài liệu: không gọi mò.
+        }
+        self.space.exec(&part.1, method, input.as_ref())?.number(out)
+    }
+    pub(crate) fn set_mode(&self, v: u8) -> Result<(), u32> {
+        let method = "SetSmartFanMode";
+        let input = self.space.input(&self.zone.0, method)?.ok_or(0x80041005u32)?;
+        input.put_small("Data", v)?;
+        match self.space.run(&self.zone.1, method, Some(&input)) { Ok(_) => Ok(()), Err(e) => Err(e) }
+    }
+}
+
 pub(crate) fn explain(e: u32) -> &'static str {
     match e {
         0x80041003 | 0x80070005 => "Windows từ chối quyền truy cập. Cần quyền admin.",
-        0x80041010 | 0x80041002 => "Không thấy giao diện MSI_ACPI. Thường do máy chưa từng cài MSI Center.",
+        0x80041010 | 0x80041002 => "Không thấy giao diện điều khiển của hãng. Trên máy MSI thường do chưa từng cài MSI Center.",
         0x8004100C => "Firmware của máy không hỗ trợ lệnh này.",
         0x80041069 | 0x40004 => "WMI trả lời quá lâu.",
         0x800706BA | 0x800706BE | 0x80041033 => "Dịch vụ WMI đang tắt hoặc vừa khởi động lại. Hãy chạy lại sau một phút.",
@@ -200,6 +259,17 @@ pub(crate) fn explain(e: u32) -> &'static str {
 mod tests {
     use super::*;
     /// Chạy thật đường COM bằng một lớp có sẵn của Windows chỉ đổi định dạng dữ liệu, không đụng MSI.
+    #[test]
+    fn com_numbers() {
+        let s = Space::open(r"root\cimv2").unwrap();
+        // Chỉ đặt và đọc lại tham số, không gọi lệnh.
+        let i = s.input(&s.class("StdRegProv").unwrap(), "CheckAccess").unwrap().unwrap();
+        i.put_small("uRequired", 3).unwrap();
+        assert_eq!(i.number("uRequired"), Ok(3));
+        assert!(i.put_small("sSubKeyName", 1).is_err());
+        // GetOwner: lệnh hỏi, không có tham số.
+        assert!(s.exec(&s.first("Win32_Process").unwrap(), "GetOwner", None).unwrap().number("ReturnValue").is_ok());
+    }
     #[test]
     fn com_round_trip() {
         let sd: Vec<u8> = [&[1, 0, 0, 0x80, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..], &[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]].concat();
