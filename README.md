@@ -2,9 +2,10 @@
 
 # CPU Fan Control 3D
 
-A Windows program that shows the temperatures of your computer and can change the speed of the CPU cooler fan. It has two parts:
+A Windows program that shows the temperatures of your computer and can change the speed of the CPU cooler fan and, from version 0.4.0, the fan of a graphics card. It has two parts:
 
-- **fand.exe**: a background helper. It must run as administrator. It reads temperatures (CPU, graphics card, motherboard, memory) and sets the speed of the CPU fan on chips it knows.
+
+- **fand.exe**: a background helper. It must run as administrator. It reads temperatures (CPU, graphics card, motherboard, memory) and sets the speed of the CPU fan on chips it knows. From version 0.4.0 it can also set the fan of a graphics card in a mode other than the default (see "Graphics card fan" below).
 - **fanui.exe**: the window. It shows a 3D picture of the motherboard, the temperatures, the fan modes and a custom fan curve. It does not change any hardware itself. It starts and stops fand.exe.
 
 The window is in Vietnamese for now. A translation of its buttons and modes is in the section "Words in the window" below.
@@ -21,8 +22,9 @@ This program changes the speed of a fan inside your computer. You use it at your
 
 - Shows CPU, graphics card, motherboard and memory temperatures, and the fan speeds that the chips report.
 - Sets the CPU fan speed by one of six modes: Automatic, Quiet, Standard, Cool, Maximum and Custom.
-- Lets you draw your own fan curve (fan speed for each temperature) in the window.
-- When fan control is stopped, the fan goes back to the BIOS (the control built into the motherboard).
+- From version 0.4.0: sets the graphics card fan by one of six modes: Driver (the default, the program does not touch the fan), Quiet, Standard, Cool, Maximum and Custom.
+- Lets you draw your own fan curve (fan speed for each temperature) in the window. The graphics card has its own curve.
+- When fan control is stopped, the CPU fan goes back to the BIOS (the control built into the motherboard). The graphics card fan goes back to its driver.
 
 ## The 3D picture adapts to your computer
 
@@ -41,7 +43,7 @@ The 3D picture in the window is drawn for your own computer:
 ## Requirements
 
 - Windows 10 or Windows 11, 64-bit.
-- The **PawnIO** driver. Install it first from https://pawnio.eu. The program reads sensors and sets fan speeds through this driver. Without it, the program says PawnIO is missing and does not start fan control.
+- The **PawnIO** driver. Install it first from https://pawnio.eu. The program reads sensors and sets fan speeds through this driver. Without it, the program says PawnIO is missing and does not start fan control. This is for the CPU fan. The graphics card fan uses the card's own driver instead (see "Graphics card fan").
 - Administrator rights when you start fan control. Windows asks for permission (User Account Control). If you say no, the fan stays under BIOS control.
 
 ## How to start
@@ -61,6 +63,46 @@ The button opens a list of the fan ports that the program can change, each with 
 - **A port that reports no speed cannot be checked.** The program accepts it and never goes below 60%. Choose it only if you are sure.
 - **On the tested board only,** the program uses the CPU_FAN port at once, with no question and no trial. If you have this board and a pump is plugged into CPU_FAN, press "Chọn quạt CPU" and choose "Không chỉnh, để BIOS lo".
 - The trial result is saved with the other files of the program (see "Where files are kept").
+
+## Graphics card fan
+
+**Status: tested on one card only, an AMD Radeon RX 580.** New in version 0.4.0.
+
+The graphics card has its own fan mode. Choose it in the "Quạt VGA" (graphics card fan) tab of the window.
+
+- **Driver (mode "card", the default).** The program writes nothing to the graphics card. The driver of the card controls the fan, as before. A new install, an empty or missing mode, and a mode name the program does not know all mean this mode.
+- **Quiet, Standard, Cool.** The program sets the fan from a built-in curve (temperature to fan speed). The points are below.
+- **Maximum.** The fan runs at 100%.
+- **Custom.** The fan follows a curve that you draw in the window. You can place the points between 40 °C and 83 °C. The curve always ends at 85 °C with 100%.
+
+Points of the built-in curves, as temperature (°C) : fan speed (%). The speed is never below the lowest speed given in the next paragraph.
+
+| Mode | Points |
+|---|---|
+| Quiet | 60 : 40, 70 : 50, 78 : 65, 83 : 85, 85 : 100 |
+| Standard | 50 : 45, 60 : 55, 70 : 68, 78 : 85, 85 : 100 |
+| Cool | 45 : 55, 55 : 65, 65 : 80, 75 : 95, 80 : 100 |
+| Maximum | 100 at every temperature |
+
+**Safety rules for the graphics card.** These rules are built into the program. They are separate from the CPU rules below.
+
+- **Lowest speed: 40%**, or the lowest speed that the card's driver allows if that is higher. The speed is never above 100%.
+- **Graphics card at 85 °C or more for 3 seconds, or its temperature cannot be read for 3 seconds: the fan runs at 100%.**
+- **Self-check.** After each change the program reads the speed back. If the speed differs from the request by more than 5 points for 8 seconds, the program sends the change again. If this fails three times in a row, or three changes in a row do not take effect, the program gives the fan back to the driver and shows the state "bad". It does not try again until you save a mode again.
+- **Hand-back to the driver** happens when you choose Driver, when fan control stops, when Windows signs out or shuts down, and when the helper finds that its worker has crashed or stopped answering. A sign-out was tested only by simulating the Windows message.
+- **Marker file.** Before the first change to the card, the program writes a file named `gpu.txt` in `C:\Program Files\CPU Fan Control 3D`, the same admin-only folder as the BIOS settings. It removes the file after a verified hand-back. If the file is still there when the helper starts (for example after both processes were killed), the helper gives the fan back to the driver first.
+- **Driver reset or sleep and resume** can return the fan to automatic without any message. The self-check finds this and sends the change again.
+- **The CPU fan comes first.** A problem with the graphics card must not delay or stop the CPU fan control.
+- The graphics card is controlled through AMD's own driver interface (ADL Overdrive5), not through PawnIO.
+
+**Which cards.**
+
+- Tested: AMD Radeon RX 580. It is the only card the author has.
+- May work, not tested: other AMD cards of the same age (RX 400, RX 500, Vega), if their driver allows it.
+- Reading only for now: AMD RX 5000 and newer, NVIDIA and Intel cards. The mode buttons are disabled for them.
+- Laptops: this app cannot set laptop fans.
+
+Try the program in Driver mode first and watch the temperatures. Then choose one other mode for a short time, and watch the temperatures and the speed again. Choose Driver again when you are done.
 
 ## Safety rules
 
@@ -82,28 +124,28 @@ The rows marked as tested were checked on a real computer. Everything else is wr
 |---|---|
 | MSI MPG B650I EDGE WIFI motherboard with the Nuvoton NCT6687D fan chip | Tested on real hardware (reading and setting the CPU fan) |
 | AMD Ryzen 7 7800X3D processor | Tested on real hardware |
-| AMD Radeon RX 580 graphics card | Tested on real hardware, reading only (no fan control) |
+| AMD Radeon RX 580 graphics card | Tested on real hardware, reading and fan control |
 | Windows 11 | Tested |
 | Other fan chips (ITE IT87xx, other Nuvoton NCT67xx and NCT668x chips) | Not tested |
 | Intel processors | Not tested |
 | Other AMD processors | Not tested |
-| NVIDIA and other graphics cards | Not tested |
+| NVIDIA and other graphics cards | Not tested. Reading only, no fan control |
 | Other motherboards | Not tested |
 | DDR5 memory temperature | Tested (reading), on the same computer |
 | DDR4 memory temperature | Not tested |
 | Laptops | Not tested. Most laptops do not let programs read or change their fans. |
 | Windows 10 | Not tested |
 
-Crash, freeze and stop: each one was tested on the real computer, and the fan went back to the BIOS every time. Sleep and resume, and a real Windows sign-out, were **not** tested.
+Crash, freeze and stop: each one was tested on the real computer. The CPU fan went back to the BIOS and the graphics card fan went back to its driver every time. Sleep and resume, and a real Windows sign-out, were **not** tested.
 
 If your computer is in the "not tested" group, the program may show wrong numbers or may not find the fan. Check the numbers against another program before you trust them.
 
 ## What it cannot do
 
-- The graphics card fan is **only shown**. The program does not change it.
-- Most laptops do not let programs read or change their fans. Laptops are not tested.
+- The graphics card fan is changed only in a mode other than Driver, and only on cards that the program can set. See "Graphics card fan".
+- Laptop fans cannot be set by this app. Most laptops do not let programs read or change their fans. Laptops are not tested.
 - USB sockets are not reported, because Windows does not say which socket a USB device is in.
-- It changes only one port: the one used as the CPU fan. For the other ports it only shows the speed, where the chip reports it.
+- It changes only one motherboard port: the one used as the CPU fan. For the other ports it only shows the speed, where the chip reports it.
 
 ## Words in the window
 
@@ -123,13 +165,15 @@ The window is in Vietnamese for now. The main words are:
 | Mát | Cool | Higher fan speed for lower temperatures |
 | Tối đa | Maximum | Fan always at 100% (can be loud) |
 | Tùy chỉnh | Custom | Uses your own fan curve |
+| Theo card | Driver | Graphics card fan: the driver controls it; the program writes nothing (default) |
+| Quạt VGA | Graphics card fan | Quiet, Standard, Cool, Maximum and Custom, as above, for the graphics card fan |
 | Góc nhìn | View angle | Front, tilted, back and rear ports views of the 3D board |
 | Theo dõi hệ thống | System monitor | Temperatures, clocks, usage, fans and voltages |
 
 ## Where files are kept
 
-- `%LOCALAPPDATA%\CpuFanControl3D`: the log (`quat.log`), the chosen fan port (`quat.log.fan`), the chosen mode (`quat.log.mode`), the trial result (`quat.log.tested`), the custom curve (`quat.log.curve`), and the old log after it is renamed (`quat.log.old`). You can delete these files. The program makes new ones when it needs them.
-- `C:\Program Files\CPU Fan Control 3D`: the BIOS fan settings saved before the program first changes them. Only an administrator can write here. Do not delete it while fan control is in use.
+- `%LOCALAPPDATA%\CpuFanControl3D`: the log (`quat.log`), the chosen fan port (`quat.log.fan`), the chosen mode (`quat.log.mode`), the trial result (`quat.log.tested`), the custom curve (`quat.log.curve`), and the old log after it is renamed (`quat.log.old`). From version 0.4.0 the folder also holds the graphics card mode (`quat.log.gmode`) and its curve (`quat.log.gcurve`). The log has four extra columns for the graphics card: mode, percent asked for, lowest speed and state. You can delete these files. The program makes new ones when it needs them.
+- `C:\Program Files\CPU Fan Control 3D`: the BIOS fan settings saved before the program first changes them. Only an administrator can write here. Do not delete it while fan control is in use. From version 0.4.0 it can also hold the marker file `gpu.txt`, which exists only while the graphics card fan is under program control. Do not delete it while fan control is in use.
 
 ## Build from source
 
@@ -160,6 +204,8 @@ The output is printed on screen and saved in `boardinfo.txt`. Before you post it
 - the motherboard and the processor;
 - what you did, and what you expected to happen;
 - the text of the last lines of `quat.log` (also checked for personal data).
+
+For a graphics card problem, also write the card name and the driver version.
 
 ## Licence and notices
 

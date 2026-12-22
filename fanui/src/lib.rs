@@ -2,6 +2,7 @@
 pub mod back;
 pub mod board;
 pub mod devices;
+pub mod fans;
 pub mod generic;
 pub mod icons;
 pub mod io;

@@ -2,12 +2,15 @@
 //!   preview <file.png> [khóa=giá trị]...
 //! Khóa: unit (1.5 như màn hình thật), view (0..3), yaw pitch spin (độ), zoom, rotor, rpm (vệt mờ của quạt chipset), plug=1,0,1 (từng dòng RAM, SSD đang cắm), cpu (nhiệt độ), mode (0..5), edit=1 (bảng đường quạt), knob (0..4), shown (0..1),
 //! stopped=1, hot (d0: dòng RAM hoặc SSD, p0: cổng quạt), io=1 (mọi cổng sau đều cắm), focus, hover (số thứ tự nút), cut=x,y,w,h (chỉ lấy phần đó), bench=1 (đo thời gian vẽ).
+//! Quạt VGA: tab=vga (xem thẻ VGA), gmode (card em chuan mat toida tuychinh), gstate (card on none bad unknown), gfloor, gwait (giây còn chờ fand), gtemp, gfan.
+//! Trên thẻ VGA, edit=1 và knob là của đường quạt VGA.
 //! Giả làm máy khác: board (tên main), ram=8,0,8,0 (GB từng khe), nvme sata pcie (số ổ, số khe), cores, state (on pick test bad none), floor, fans (số cổng).
 use fanui::devices::{Bus, Devices, Disk, Ram, Slot, SsdHealth};
+use fanui::fans::{FanSet, CPU, KINDS, VGA};
 use fanui::layout::Machine;
 use fanui::model::DEVS;
 use fanui::ports::{self, Display, Jack, JackKind, Net, Ports};
-use fanui::status::{Duty, Fan, Status};
+use fanui::status::{Duty, Fan, Gpu, Status};
 use fanui::{devices, scene, system};
 
 fn png(path: &str, px: &[u32], w: usize, h: usize) -> std::io::Result<()> {
@@ -51,8 +54,11 @@ fn ui<'a>(path: &str, get: &impl Fn(&str) -> Option<&'a str>, num: &impl Fn(&str
     let own = get("board").is_none();
     let duty = match get("state").unwrap_or("on") { "pick" => Duty::Pick, "test" => Duty::Test, "bad" => Duty::Bad, "none" => Duty::ReadOnly, _ => Duty::On };
     let nan = f32::NAN;
+    let gmode = get("gmode").unwrap_or("card");
+    let gstate = match get("gstate").unwrap_or(if gmode == "card" { "card" } else { "on" }) { "card" => Gpu::Card, "on" => Gpu::On, "none" => Gpu::None, "bad" => Gpu::Bad, _ => Gpu::Unknown };
     let mut status = Status { cpu, fan: 64.0, mode: if cpu >= 88.0 { "Overheat" } else { "Normal" }.into(), system: 48.0, vrm: 55.0, chipset: 61.0, chipset_rpm: num("rpm", 8430.0), pump_rpm: 0.0, sysfan_rpm: 0.0,
-        v12: 12.1, v5: 5.02, v33: 3.31, vcore: 1.142, profile: "chuan".into(), socket: 52.0, pcie: 47.0, ccd: 66.0, ram: vec![55.0, 56.0], fans: vec![], channel: Some(0), floor: num("floor", 60.0), chip: "NCT6687D".into(), duty };
+        v12: 12.1, v5: 5.02, v33: 3.31, vcore: 1.142, profile: "chuan".into(), socket: 52.0, pcie: 47.0, ccd: 66.0, ram: vec![55.0, 56.0], fans: vec![], channel: Some(0), floor: num("floor", 60.0), chip: "NCT6687D".into(), duty,
+        gpu_mode: gmode.into(), gpu_floor: num("gfloor", 40.0), gpu: gstate };
     let (mut devices, mut info, mut health) = (devices::read(), system::info(), devices::health());
     if !own {
         let ram: Vec<u32> = get("ram").unwrap_or("8,8").split(',').filter(|s| !s.is_empty()).map(|v| v.parse().expect("ram=8,0,...")).collect();
@@ -87,15 +93,23 @@ fn ui<'a>(path: &str, get: &impl Fn(&str) -> Option<&'a str>, num: &impl Fn(&str
     let plug: Vec<f32> = get("plug").map_or(vec![], |s| s.split(',').map(|v| v.parse().expect("plug=1,0")).collect());
     let plugged = std::array::from_fn::<_, DEVS, _>(|i| plug.get(i).copied().unwrap_or(machine.rows.get(i).is_some_and(|r| r.filled) as i32 as f32));
     let (art, spots) = scene::Art::new(&devices, &machine);
+    let mut fans = [FanSet::new(CPU, num("mode", 2.0) as usize), FanSet::new(VGA, KINDS[VGA].mode_index(gmode))];
+    fans[CPU].floor = num("floor", 60.0);
+    fans[CPU].reset(CPU);
+    fans[VGA].floor = num("gfloor", 40.0);
+    fans[VGA].reset(VGA);
+    fans[VGA].wait = num("gwait", 0.0) as u32;
     let state = scene::State {
         status: get("stopped").is_none().then_some(status),
-        live: sys.read(), health, info, devices, machine, spots, io: io.into(), mode: num("mode", 2.0) as usize, busy: false,
+        live: sys.read(), health, info, devices, machine, spots, io: io.into(), fans, tab: if get("tab") == Some("vga") { VGA } else { CPU }, busy: false,
         yaw: num("yaw", view.1), pitch: num("pitch", view.2), spin: num("spin", view.3), disc: false, zoom: num("zoom", 1.0), lid: num("lid", view.4), rotor: num("rotor", 0.0), blur: fanui::spin::rate(num("rpm", 0.0)) * fanui::spin::SHUTTER,
         plugged, looks, shown: num("shown", 0.0) as usize, hot: get("hot").map(|s| { let i = s[1..].parse().expect("hot"); if s.starts_with('d') { scene::Hot::Dev(i) } else { scene::Hot::Port(i) } }),
-        curve: fancore::custom_default(num("floor", 60.0)), floor: num("floor", 60.0), editing: get("edit").is_some(), knob: get("knob").map(|s| s.parse().expect("knob")),
+        editing: get("edit").is_some(), knob: get("knob").map(|s| s.parse().expect("knob")),
     };
     std::thread::sleep(std::time::Duration::from_millis(300));
     let mut state = scene::State { live: sys.read(), ..state };
+    if let Some(v) = get("gtemp") { state.live.gpu_temp = v.parse().expect("gtemp") }
+    if let Some(v) = get("gfan") { state.live.gpu_fan = v.parse().expect("gfan") }
     if own { state.health = devices::health() }
     if let Some(n) = get("cores") { let v = state.live.cores.first().copied().unwrap_or(4000.0); state.live.cores = vec![v; n.parse().expect("cores")] }
     let size = scene::SIZE;

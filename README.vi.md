@@ -100,7 +100,7 @@ Nếu máy của bạn nằm trong nhóm "chưa thử", chương trình có th�
 
 ## Những việc chương trình không làm được
 
-- Quạt card đồ họa **chỉ hiện**. Chương trình không đổi nó.
+- Quạt card đồ họa (từ bản 0.4.0): mở thẻ "Quạt VGA" để chọn chế độ. Mặc định là "Theo card": driver tự chỉnh, chương trình không đụng vào. Ở chế độ khác, quạt không chạy dưới 40% và chạy 100% khi card từ 85 °C. Card không làm theo thì chương trình trả quạt cho driver. Mới thử thật trên AMD Radeon RX 580. Card AMD RX 5000 trở lên, NVIDIA và Intel hiện chỉ xem được, chưa chỉnh được.
 - Đa số laptop không cho chương trình đọc hay đổi quạt của chúng. Laptop chưa được thử.
 - Không báo được cổng USB, vì Windows không cho biết thiết bị USB cắm ở lỗ nào.
 - Chương trình chỉ chỉnh một cổng: cổng dùng làm quạt CPU. Các cổng khác chỉ được hiện tốc độ, nếu chip có báo.

@@ -1,5 +1,7 @@
 //! Đọc nhiệt độ, quạt và xung của card đồ họa: NVML (NVIDIA), ADL (AMD), còn lại qua D3DKMT của Windows.
-//! CHỈ ĐỌC (không chỉnh quạt, không ép xung), không cần quyền admin.
+//! Đọc số đo không cần quyền admin. Ghi vào card chỉ có một việc: đặt mức quạt rồi trả quạt về driver
+//! (không ép xung). Hiện làm được với card AMD có Overdrive dưới 8 (RX 400/500, Vega) qua Overdrive5.
+//! Khi nào được ghi và ghi bao nhiêu là việc của `gpufan.rs`.
 //! Cấu trúc và chỉ số cảm biến theo LibreHardwareMonitor 0.9.6 (MPL-2.0), ADL SDK và d3dkmthk.h.
 use crate::hw::{Dll, Result};
 use std::cmp::Reverse;
@@ -17,6 +19,21 @@ trait Reader {
     fn fan_percent(&self) -> Result<f32> { Err("card không báo mức quạt".into()) }
     fn fan_rpm(&self) -> Result<f32> { Err("card không báo tốc độ quạt".into()) }
     fn activity(&self) -> Result<Activity> { Err("card không báo xung".into()) }
+    /// `None`: nguồn này không chỉnh được quạt của card.
+    fn control(&self) -> Option<&dyn FanControl> { None }
+    /// Thêm cho bảng chẩn đoán.
+    fn detail(&self) -> Option<String> { None }
+}
+
+/// Chỉnh quạt một card (mọi quạt trên card). Mỗi hãng một bản.
+pub trait FanControl {
+    /// Mức thấp nhất và cao nhất (%) driver cho phép.
+    fn range(&self) -> (f32, f32);
+    fn set(&self, percent: f32) -> Result<()>;
+    /// Mức quạt đang chạy (%) và driver có đang bị đặt tay không.
+    fn state(&self) -> Result<(f32, bool)>;
+    /// Trả quạt cho driver tự chỉnh.
+    fn release(&self) -> Result<()>;
 }
 
 /// Thông tin để chọn card. Vị trí PCI (bus, thiết bị) cho biết hai nguồn có cùng một card không.
@@ -227,6 +244,23 @@ unsafe extern "system" fn alloc(n: i32) -> *mut c_void {
     unsafe { malloc(n.max(0) as usize) }
 }
 
+/// ADLFanSpeedInfo.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct FanInfo { size: i32, flags: i32, min_percent: i32, max_percent: i32, min_rpm: i32, max_rpm: i32 }
+/// ADL_DL_FANCTRL_SUPPORTS_PERCENT_READ | _WRITE.
+const FAN_READ_WRITE: i32 = 1 | 2;
+/// ADL_DL_FANCTRL_FLAG_USER_DEFINED_SPEED.
+const FAN_USER: i32 = 1;
+
+/// Khoảng % chỉnh được, nếu card đủ điều kiện dùng Overdrive5: biết chắc Overdrive dưới 8,
+/// đọc và đặt được theo %, khoảng driver báo hợp lý.
+fn od5_range(version: Option<i32>, i: &FanInfo) -> Option<(f32, f32)> {
+    let sane = 0 <= i.min_percent && i.min_percent < i.max_percent && i.max_percent <= 100;
+    (version.is_some_and(|v| v < 8) && i.flags & FAN_READ_WRITE == FAN_READ_WRITE && sane)
+        .then_some((i.min_percent as f32, i.max_percent as f32))
+}
+
 #[repr(C)]
 struct FanValue {
     size: i32,
@@ -294,6 +328,9 @@ struct Adl {
     family: Option<unsafe extern "C" fn(Ctx, i32, *mut i32, *mut i32) -> i32>,
     caps: Option<unsafe extern "C" fn(Ctx, i32, *mut i32, *mut i32, *mut i32) -> i32>,
     fan: Option<unsafe extern "C" fn(Ctx, i32, i32, *mut FanValue) -> i32>,
+    fan_info: Option<unsafe extern "C" fn(Ctx, i32, i32, *mut FanInfo) -> i32>,
+    fan_set: Option<unsafe extern "C" fn(Ctx, i32, i32, *mut FanValue) -> i32>,
+    fan_default: Option<unsafe extern "C" fn(Ctx, i32, i32) -> i32>,
     temp: Option<unsafe extern "C" fn(Ctx, i32, i32, *mut Temperature) -> i32>,
     activity: Option<unsafe extern "C" fn(Ctx, i32, *mut RawActivity) -> i32>,
     pmlog: Option<unsafe extern "C" fn(Ctx, i32, *mut PmLog) -> i32>,
@@ -312,6 +349,9 @@ impl Adl {
                 family: func(&dll, c"ADL2_Adapter_ASICFamilyType_Get").ok(),
                 caps: func(&dll, c"ADL2_Overdrive_Caps").ok(),
                 fan: func(&dll, c"ADL2_Overdrive5_FanSpeed_Get").ok(),
+                fan_info: func(&dll, c"ADL2_Overdrive5_FanSpeedInfo_Get").ok(),
+                fan_set: func(&dll, c"ADL2_Overdrive5_FanSpeed_Set").ok(),
+                fan_default: func(&dll, c"ADL2_Overdrive5_FanSpeedToDefault_Set").ok(),
                 temp: func(&dll, c"ADL2_Overdrive5_Temperature_Get").ok(),
                 activity: func(&dll, c"ADL2_Overdrive5_CurrentActivity_Get").ok(),
                 pmlog: func(&dll, c"ADL2_New_QueryPMLogData_Get").ok(),
@@ -341,8 +381,14 @@ impl Adl {
             }
             // Từ Overdrive 8 (RX 5000 trở lên) số đo đúng nằm trong PMLog.
             let (mut supported, mut enabled, mut version) = (0, 0, 0);
-            let newer = self.caps.is_some_and(|f| unsafe { f(self.ctx, a.index, &mut supported, &mut enabled, &mut version) } >= 0 && version >= 8);
-            let card = AdlCard { lib: self.clone(), adapter: a.index, newer };
+            let od = self.caps.and_then(|f| (unsafe { f(self.ctx, a.index, &mut supported, &mut enabled, &mut version) } >= 0).then_some(version));
+            let mut info = FanInfo { size: size_of::<FanInfo>() as i32, ..Default::default() };
+            let info_ok = self.fan_info.is_some_and(|f| unsafe { f(self.ctx, a.index, 0, &mut info) } >= 0);
+            let usable = info_ok && self.fan.is_some() && self.fan_set.is_some() && self.fan_default.is_some();
+            let range = usable.then(|| od5_range(od.filter(|v| *v >= 5), &info)).flatten();
+            let note = format!("Overdrive {}; FanSpeedInfo {}", od.map_or("?".into(), |v| v.to_string()),
+                if info_ok { format!("cờ {}, {}..{}%, {}..{} RPM", info.flags, info.min_percent, info.max_percent, info.min_rpm, info.max_rpm) } else { "không đọc được".into() });
+            let card = AdlCard { lib: self.clone(), adapter: a.index, newer: od.is_some_and(|v| v >= 8), range, note };
             let fan = card.fan_percent().is_ok() || card.fan_rpm().is_ok();
             // Không đọc được gì (ví dụ adapter không hoạt động) thì để D3DKMT lo.
             if !fan && card.temperature().is_err() && card.activity().is_err() {
@@ -364,7 +410,7 @@ impl Drop for Adl {
     }
 }
 
-struct AdlCard { lib: Rc<Adl>, adapter: i32, newer: bool }
+struct AdlCard { lib: Rc<Adl>, adapter: i32, newer: bool, range: Option<(f32, f32)>, note: String }
 impl AdlCard {
     fn pmlog(&self) -> Option<Box<PmLog>> {
         let f = self.lib.pmlog?;
@@ -377,17 +423,48 @@ impl AdlCard {
         if self.newer { pm().or_else(|_| od5()) } else { od5().or_else(|e| pm().map_err(|_| e)) }
     }
     /// `kind`: 1 = phần trăm, 2 = vòng/phút.
-    fn od5_fan(&self, kind: i32) -> Result<f32> {
+    fn od5_value(&self, kind: i32) -> Result<FanValue> {
         let f = self.lib.fan.ok_or("driver AMD không có Overdrive5")?;
         let mut v = FanValue { size: 16, kind, speed: 0, flags: 0 };
         let r = unsafe { f(self.lib.ctx, self.adapter, 0, &mut v) };
-        if r < 0 { Err(format!("đọc quạt VGA lỗi {r}")) } else { Ok(v.speed as f32) }
+        if r < 0 { Err(format!("đọc quạt VGA lỗi {r}")) } else { Ok(v) }
+    }
+    fn od5_fan(&self, kind: i32) -> Result<f32> {
+        Ok(self.od5_value(kind)?.speed as f32)
+    }
+}
+/// Thermal controller 0, như LibreHardwareMonitor.
+impl FanControl for AdlCard {
+    fn range(&self) -> (f32, f32) {
+        self.range.unwrap_or((100.0, 100.0))
+    }
+    fn set(&self, p: f32) -> Result<()> {
+        let f = self.lib.fan_set.filter(|_| self.range.is_some()).ok_or("card này không chỉnh được quạt")?;
+        let p = percent(p)?;
+        let mut v = FanValue { size: 16, kind: 1, speed: p.round() as i32, flags: FAN_USER };
+        let r = unsafe { f(self.lib.ctx, self.adapter, 0, &mut v) };
+        if r < 0 { Err(format!("đặt quạt VGA lỗi {r}")) } else { Ok(()) }
+    }
+    fn state(&self) -> Result<(f32, bool)> {
+        let v = self.od5_value(1)?;
+        Ok((percent(v.speed as f32)?, v.flags & FAN_USER != 0))
+    }
+    fn release(&self) -> Result<()> {
+        let f = self.lib.fan_default.filter(|_| self.range.is_some()).ok_or("card này không chỉnh được quạt")?;
+        let r = unsafe { f(self.lib.ctx, self.adapter, 0) };
+        if r < 0 { Err(format!("trả quạt VGA lỗi {r}")) } else { Ok(()) }
     }
 }
 fn pm_value(log: &PmLog, sensor: usize) -> Result<f32> {
     log.get(sensor).ok_or_else(|| "card không có cảm biến này".into())
 }
 impl Reader for AdlCard {
+    fn control(&self) -> Option<&dyn FanControl> {
+        self.range.map(|_| self as &dyn FanControl)
+    }
+    fn detail(&self) -> Option<String> {
+        Some(self.note.clone())
+    }
     fn temperature(&self) -> Result<f32> {
         self.either(|| {
             let f = self.lib.temp.ok_or("driver AMD không có Overdrive5")?;
@@ -582,6 +659,8 @@ fn scan() -> (Vec<Card>, Vec<String>) {
 
 pub struct Gpu {
     name: String,
+    /// Vị trí PCI của card được chọn.
+    id: Option<(u32, u32)>,
     main: Rc<dyn Reader>,
     /// Cùng card đó qua D3DKMT, để bù những số đo nguồn chính không có.
     windows: Option<Rc<dyn Reader>>,
@@ -599,7 +678,7 @@ impl Gpu {
             .find(|c| c.info.source == 2 && best.info.source != 2 && c.info.pci.is_some() && c.info.pci == best.info.pci);
         // Tên của nguồn chính, thiếu thì lấy tên nguồn khác của cùng card.
         let name = if best.info.name.is_empty() { windows.map_or("", |c| &c.info.name) } else { &best.info.name };
-        Some(Self { name: short_name(name), main: best.reader.clone(), windows: windows.map(|c| c.reader.clone()) })
+        Some(Self { name: short_name(name), id: best.info.pci, main: best.reader.clone(), windows: windows.map(|c| c.reader.clone()) })
     }
     fn read<T>(&self, f: impl Fn(&dyn Reader) -> Result<T>) -> Result<T> {
         f(&*self.main).or_else(|e| self.windows.as_deref().and_then(|w| f(w).ok()).ok_or(e))
@@ -607,6 +686,29 @@ impl Gpu {
     /// Tên ngắn của card.
     pub fn name(&self) -> String {
         self.name.clone()
+    }
+    /// Vị trí PCI: để biết mở lại có đúng là card cũ không.
+    pub fn id(&self) -> Option<(u32, u32)> {
+        self.id
+    }
+    /// Chỉnh quạt chính card đang được đọc nhiệt độ (không bao giờ là card khác).
+    pub fn control(&self) -> Option<&dyn FanControl> {
+        self.main.control()
+    }
+    /// Khoảng % driver cho phép. `None`: card này không chỉnh được.
+    pub fn fan_range(&self) -> Option<(f32, f32)> {
+        self.control().map(|c| c.range())
+    }
+    /// Đặt mức quạt, làm tròn và giữ trong khoảng cho phép (không bao giờ dưới `GPU_FLOOR`).
+    pub fn set_fan(&self, percent: f32) -> Result<()> {
+        let c = self.control().ok_or("card này không chỉnh được quạt")?;
+        let (floor, top) = crate::gpufan::limits(c.range()).ok_or("khoảng quạt của card không dùng được")?;
+        if !percent.is_finite() { return Err("mức quạt không hợp lệ".into()) }
+        c.set(percent.round().clamp(floor, top))
+    }
+    /// Trả quạt cho driver tự chỉnh.
+    pub fn release_fan(&self) -> Result<()> {
+        self.control().ok_or("card này không chỉnh được quạt")?.release()
     }
     /// °C.
     pub fn temperature(&self) -> Result<f32> {
@@ -652,6 +754,18 @@ pub fn report() -> String {
         Some(g) => {
             let _ = writeln!(out, "Chọn: {}", g.name());
             readings(&mut out, g.temperature(), g.fan_percent(), g.fan_rpm(), g.activity());
+            // Chỉ đọc: khoảng chỉnh được và quạt đang ở tay ai.
+            if let Some(d) = g.main.detail() {
+                let _ = writeln!(out, "  {d}");
+            }
+            let _ = match g.control() {
+                Some(c) => {
+                    let (min, max) = c.range();
+                    let now = c.state().map_or_else(|e| format!("không đọc được ({e})"), |(p, user)| format!("{p:.0}%, cờ {}", user as u8));
+                    writeln!(out, "  chỉnh quạt: được, driver cho {min:.0}..{max:.0}%; hiện {now}")
+                }
+                None => writeln!(out, "  chỉnh quạt: không được"),
+            };
         }
         None => out.push_str("Không chọn được card nào\n"),
     }
@@ -770,7 +884,7 @@ mod tests {
 
     #[test]
     fn zero_rpm_with_a_driven_fan_is_not_a_reading() {
-        let rpm_of = |p, r| Gpu { name: String::new(), main: Rc::new(Spin(p, r)), windows: None }.fan_rpm();
+        let rpm_of = |p, r| Gpu { name: String::new(), id: None, main: Rc::new(Spin(p, r)), windows: None }.fan_rpm();
         assert!(rpm_of(37.0, 0.0).is_err());
         assert_eq!((rpm_of(0.0, 0.0), rpm_of(37.0, 1200.0)), (Ok(0.0), Ok(1200.0)));
     }
@@ -794,6 +908,17 @@ mod tests {
     fn struct_sizes_match_the_drivers() {
         assert_eq!((size_of::<PerfData>(), size_of::<PerfCaps>(), size_of::<NodePerf>()), (64, 40, 56));
         assert_eq!((size_of::<KmtAdapterInfo>(), size_of::<Query>(), size_of::<PmLog>()), (20, 24, 2052));
-        assert_eq!((size_of::<RawActivity>(), size_of::<FanValue>()), (40, 16));
+        assert_eq!((size_of::<RawActivity>(), size_of::<FanValue>(), size_of::<FanInfo>()), (40, 16, 24));
+    }
+
+    #[test]
+    fn fan_control_is_offered_only_when_overdrive5_can_do_it() {
+        let info = |flags, min_percent, max_percent| FanInfo { flags, min_percent, max_percent, ..Default::default() };
+        assert_eq!(od5_range(Some(7), &info(15, 0, 100)), Some((0.0, 100.0)));
+        assert_eq!(od5_range(Some(5), &info(3, 20, 100)), Some((20.0, 100.0)));
+        for (version, i) in [(None, info(15, 0, 100)), (Some(8), info(15, 0, 100)), (Some(7), info(1, 0, 100)),
+            (Some(7), info(2, 0, 100)), (Some(7), info(15, 0, 0)), (Some(7), info(15, -1, 100)), (Some(7), info(15, 0, 255))] {
+            assert_eq!(od5_range(version, &i), None);
+        }
     }
 }

@@ -4,15 +4,18 @@
 //! Main nào không biết trước quạt CPU cắm ở đâu thì chỉ đọc, cho tới khi người dùng chọn cổng (file `<log>.fan`)
 //! và quạt ở cổng đó qua được bước thử.
 //! Tiến trình chính canh tiến trình con `worker`. Con chết hoặc treo thì trả quạt về BIOS.
+//! Quạt VGA mặc định do driver tự chỉnh; chỉ khi người dùng chọn chế độ khác (file `<log>.gmode`) app mới ghi vào card.
+//! Mọi lệnh tới card chạy ở luồng riêng, để driver VGA chậm hay treo không làm trễ quạt CPU.
 #![windows_subsystem = "windows"]
 use fancore::pilot::{chosen, tested, Floor, Trial, Verdict};
-use fancore::{custom_default, gpu::Gpu, hw::{program_files, Cpu}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
+use fancore::{custom_default, gpu::{FanControl, Gpu}, gpufan::{GpuFan, Marker, Report}, hw::{program_files, Cpu}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::{exit, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -59,7 +62,8 @@ impl Log {
         }
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.0) {
-            let _ = writeln!(f, "{t},{s}");
+            // Ghi một lần, để dòng của hai luồng không chen vào nhau.
+            let _ = f.write_all(format!("{t},{s}\n").as_bytes());
         }
     }
 }
@@ -117,6 +121,107 @@ fn watch_ram() -> Arc<Mutex<Vec<f32>>> {
         }
     });
     shared
+}
+
+/// File đánh dấu "app đang giữ quạt VGA", cùng thư mục chỉ admin ghi được với bios.txt.
+struct GpuMarker(PathBuf);
+impl GpuMarker {
+    fn new() -> Self { Self(program_files().join("CPU Fan Control 3D").join("gpu.txt")) }
+}
+impl Marker for GpuMarker {
+    fn exists(&self) -> bool { self.0.exists() }
+    fn set(&self, on: bool) -> bool {
+        if !on { return std::fs::remove_file(&self.0).is_ok() }
+        let _ = self.0.parent().map(std::fs::create_dir_all);
+        std::fs::File::create(&self.0).and_then(|mut f| f.write_all(b"1\n").and_then(|_| f.sync_all())).is_ok()
+    }
+}
+
+/// Số đo và trạng thái mới nhất của VGA, do luồng VGA ghi.
+#[derive(Clone, Copy)]
+struct Seen { beat: u64, temp: f32, fan: f32, report: Report }
+/// Luồng VGA nhìn từ worker.
+struct GpuThread {
+    seen: Arc<Mutex<Seen>>,
+    /// Bỏ đi là bảo luồng VGA trả quạt rồi thoát.
+    stop: Sender<()>,
+    done: Receiver<bool>,
+}
+
+/// Đọc và chỉnh VGA mỗi giây ở luồng riêng.
+fn watch_gpu(log: Log) -> GpuThread {
+    let none = Report { mode: "card", asked: f32::NAN, floor: 0.0, state: "none" };
+    let seen = Arc::new(Mutex::new(Seen { beat: 0, temp: f32::NAN, fan: f32::NAN, report: none }));
+    let out = seen.clone();
+    let (stop, stopped) = channel::<()>();
+    let (finished, done) = channel();
+    let (ready, first) = channel();
+    std::thread::spawn(move || {
+        let (mode_file, curve_file) = (format!("{}.gmode", log.0), format!("{}.gcurve", log.0));
+        let marker = GpuMarker::new();
+        let mut gpu = Gpu::open().ok();
+        let mut fan = GpuFan::new(marker.exists());
+        if fan.holding() { log.line("worker: lần trước chưa trả quạt VGA, trả ngay") }
+        let (mut lost, mut beat) = (0u32, 0u64);
+        let mut last = Instant::now();
+        loop {
+            let now = Instant::now();
+            let dt = (now - last).as_secs_f32();
+            last = now;
+            let temp = gpu.as_ref().and_then(|g| g.temperature().ok());
+            // Driver VGA vừa cập nhật hoặc máy vừa thức dậy, hoặc trả quạt không được: mở lại.
+            lost = if temp.is_none() { lost + 1 } else { 0 };
+            // Mở lúc driver chưa sẵn sàng thì card có thể đọc được mà chưa chỉnh được: mở lại.
+            let stuck = beat > 0 && gpu.as_ref().is_none_or(|g| g.control().is_none())
+                && (fan.holding() && beat % 5 == 0 || beat % 30 == 0 && !matches!(read_small(&mode_file).trim(), "" | "card"));
+            if lost >= 30 || stuck || fan.release_failing() && beat % 5 == 0 {
+                lost = 0;
+                // Đang giữ quạt thì chỉ nhận đúng card cũ.
+                if let Some(new) = Gpu::open().ok().filter(|n| !fan.holding() || gpu.as_ref().is_none_or(|old| old.id() == n.id())) {
+                    gpu = Some(new);
+                    fan.reopened();
+                }
+            }
+            let card = gpu.as_ref().and_then(|g| g.control());
+            let saved = std::fs::metadata(&mode_file).and_then(|m| m.modified()).ok();
+            let report = fan.step(dt, card, temp, &read_small(&mode_file), &read_small(&curve_file), saved, &marker);
+            for n in fan.notes() { log.line(&format!("worker: {n}")) }
+            let percent = gpu.as_ref().and_then(|g| g.fan_percent().ok()).unwrap_or(f32::NAN);
+            beat += 1;
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = Seen { beat, temp: temp.unwrap_or(f32::NAN), fan: percent, report };
+            let _ = ready.send(());
+            if stopped.recv_timeout(Duration::from_secs(1)) != Err(RecvTimeoutError::Timeout) { break }
+        }
+        let clean = fan.stop(gpu.as_ref().and_then(|g| g.control()), &marker, || std::thread::sleep(Duration::from_millis(200)));
+        for n in fan.notes() { log.line(&format!("worker: {n}")) }
+        let _ = finished.send(clean);
+    });
+    // Chờ số đo đầu tiên một chút; driver chậm thì quạt CPU không chờ.
+    let _ = first.recv_timeout(Duration::from_secs(2));
+    GpuThread { seen, stop, done }
+}
+
+/// Trả quạt VGA nếu file đánh dấu còn, ở luồng riêng và không chờ quá `limit`.
+/// Dùng khi không còn ai đang chỉnh nó nữa (worker hỏng) hoặc luồng VGA của worker bị treo.
+fn give_back_gpu(log: Log, who: &'static str) -> Option<Receiver<bool>> {
+    if !GpuMarker::new().exists() { return None }
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let marker = GpuMarker::new();
+        let mut fan = GpuFan::new(true);
+        // Driver có thể đang khởi động lại: thử mở vài lần.
+        let clean = (0..6).any(|_| {
+            let gpu = Gpu::open().ok();
+            let card: Option<&dyn FanControl> = gpu.as_ref().and_then(|g| g.control());
+            let done = fan.stop(card, &marker, || std::thread::sleep(Duration::from_millis(200)));
+            if !done { std::thread::sleep(Duration::from_millis(500)) }
+            done
+        });
+        for n in fan.notes() { log.line(&format!("{who}: {n}")) }
+        if !clean { log.line(&format!("{who}: CHƯA trả được quạt VGA cho driver")) }
+        let _ = tx.send(clean);
+    });
+    Some(rx)
 }
 
 /// Quạt đã về tay BIOS, worker sắp thoát.
@@ -196,8 +301,8 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
         Err(e) => { log.line(&format!("lỗi: {e}")); return 2 }
     };
     let board = open_board().map_err(|e| log.line(&format!("worker: không có chip quạt dùng được: {e}"))).ok();
-    let mut gpu = Gpu::open().ok();
-    let mut gpu_lost = 0u32;
+    let gpu = watch_gpu(Log(log.0.clone()));
+    let (mut gpu_beat, mut gpu_stale) = (0u64, 0u32);
     let ram = watch_ram();
     let mut ctl = Controller::new(Config::cpu_7800x3d()).expect("cấu hình mặc định hợp lệ");
     let start = Instant::now();
@@ -211,10 +316,9 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
     let mut using = ("", None, 0.0f32);
     // Đường quạt hợp lệ gần nhất mà người dùng đã lưu.
     let mut drawn = None;
-    let mut gpu_temp = None;
     let mut clean = true;
     let mut out = std::io::stdout();
-    log.line("giây,CPU °C,đặt %,đọc lại %,trạng thái,VGA °C,quạt VGA %,hệ thống °C,VRM °C,chipset °C,quạt chipset RPM,+12V,+5V,+3.3V,VCore,PUMP_FAN1 RPM,SYS_FAN1 RPM,chế độ,đế CPU °C,PCIe °C,CCD °C,RAM °C,các cổng quạt,cổng CPU,mức thấp nhất,chip,việc");
+    log.line("giây,CPU °C,đặt %,đọc lại %,trạng thái,VGA °C,quạt VGA %,hệ thống °C,VRM °C,chipset °C,quạt chipset RPM,+12V,+5V,+3.3V,VCore,PUMP_FAN1 RPM,SYS_FAN1 RPM,chế độ,đế CPU °C,PCIe °C,CCD °C,RAM °C,các cổng quạt,cổng CPU,mức thấp nhất,chip,việc,chế độ VGA,quạt VGA đặt %,mức thấp nhất VGA,quạt VGA");
     let mut tick = 0u64;
     let ok = loop {
         if secs > 0 && start.elapsed().as_secs() >= secs { break true }
@@ -274,7 +378,16 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
             let cfg = curve.map_or_else(|| Config::fitted(name, floor).1, |c| Config::custom(&c, floor));
             if ctl.set_config(cfg).is_ok() { using = (name, curve, floor) }
         }
-        ctl.set_gpu(gpu_temp);
+        let mut seen = *gpu.seen.lock().unwrap_or_else(|e| e.into_inner());
+        gpu_stale = if seen.beat == gpu_beat { gpu_stale + 1 } else { 0 };
+        gpu_beat = seen.beat;
+        // Luồng VGA đứng: số đo cũ không còn đúng. Đang giữ quạt thì thử trả bằng một luồng khác.
+        if gpu_stale > 5 { (seen.temp, seen.fan, seen.report.state) = (f32::NAN, f32::NAN, "bad") }
+        if gpu_stale % 60 == 10 {
+            log.line("worker: driver VGA không trả lời");
+            let _ = give_back_gpu(Log(log.0.clone()), "worker");
+        }
+        ctl.set_gpu(Some(seen.temp));
         let mut want = ctl.step(dt, temp);
         if let Some(d) = force { want = want.max(d).min(if d < 100.0 && ctl.mode() == fancore::Mode::Normal { d } else { 100.0 }) }
         if let (Some(b), Some(i), Some(fan)) = (&board, phase.channel(), &fan) {
@@ -297,11 +410,7 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
         }
         if tick % 2 == 0 {
             const NAN: f32 = f32::NAN;
-            let (gt, gf) = gpu.as_ref().map_or((NAN, NAN), |g| (g.temperature().unwrap_or(NAN), g.fan_percent().unwrap_or(NAN)));
-            gpu_temp = Some(gt);
-            // Driver VGA vừa cập nhật hoặc máy vừa thức dậy: mở lại.
-            gpu_lost = if gt.is_nan() { gpu_lost + 1 } else { 0 };
-            if gpu_lost >= 30 { (gpu, gpu_lost) = (Gpu::open().ok(), 0) }
+            let (gt, gf, g) = (seen.temp, seen.fan, seen.report);
             let b = board.as_ref();
             let t = b.and_then(|b| b.temperatures().ok());
             let [sys, vrm, pch, socket, pcie] = t.map_or([NAN; 5], |t| [t.system, t.vrm, t.chipset, t.socket, t.pcie]);
@@ -314,8 +423,8 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
             let list = fans.iter().map(|(n, f, w)| format!("{}|{:.0}|{:.0}|{}", n.replace([',', ';', '|'], " "), f.and_then(|f| f.rpm).unwrap_or(NAN), f.map_or(NAN, |f| f.duty), *w as u8)).collect::<Vec<_>>().join(";");
             let duty = fan.and_then(|f| f.ok()).map_or(NAN, |f| f.duty);
             let mode = match &phase { Phase::On(..) | Phase::Test(..) => format!("{:?}", ctl.mode()), _ => "Watch".into() };
-            log.line(&format!("{},{:.1},{want:.0},{duty:.0},{mode},{gt:.0},{gf:.0},{sys:.1},{vrm:.1},{pch:.1},{rpm:.0},{v12:.2},{v5:.2},{v33:.2},{vcore:.3},{pump:.0},{sysfan:.0},{name},{socket:.1},{pcie:.1},{ccd:.1},{ram},{list},{},{floor:.0},{},{}",
-                start.elapsed().as_secs(), temp.unwrap_or(NAN), phase.channel().map_or("-".into(), |i| i.to_string()), b.map_or("", |b| b.chip()), phase.code()));
+            log.line(&format!("{},{:.1},{want:.0},{duty:.0},{mode},{gt:.0},{gf:.0},{sys:.1},{vrm:.1},{pch:.1},{rpm:.0},{v12:.2},{v5:.2},{v33:.2},{vcore:.3},{pump:.0},{sysfan:.0},{name},{socket:.1},{pcie:.1},{ccd:.1},{ram},{list},{},{floor:.0},{},{},{},{:.0},{:.0},{}",
+                start.elapsed().as_secs(), temp.unwrap_or(NAN), phase.channel().map_or("-".into(), |i| i.to_string()), b.map_or("", |b| b.chip()), phase.code(), g.mode, g.asked, g.floor, g.state));
         }
         tick += 1;
         // Nhịp báo còn sống. Ghi lỗi nghĩa là tiến trình canh đã chết: dừng luôn cho an toàn.
@@ -329,7 +438,15 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
     unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
     let ms = (k + u) as f64 / 1e4;
     log.line(&format!("worker: dùng {ms:.0} ms CPU trong {} giây", start.elapsed().as_secs()));
+    // Bảo luồng VGA trả quạt ngay, trả quạt CPU trong lúc đó, rồi mới chờ (Windows chỉ cho vài giây khi tắt máy).
+    let GpuThread { stop: gpu_stop, done: gpu_done, .. } = gpu;
+    drop(gpu_stop);
+    let asked = Instant::now();
     if let (Some(b), Some(i)) = (&board, phase.channel()) { clean &= hand_back(b, i, log, "worker") }
+    // Không trả được thì file đánh dấu còn đó, tiến trình canh sẽ làm tiếp.
+    if gpu_done.recv_timeout(Duration::from_secs(3).saturating_sub(asked.elapsed())) != Ok(true) && GpuMarker::new().exists() {
+        log.line("worker: chưa trả được quạt VGA");
+    }
     HANDED.store(true, SeqCst);
     if clean && ok { 0 } else { 1 }
 }
@@ -369,15 +486,24 @@ fn supervise(log: &Log, args: &[String]) -> i32 {
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    let status = child.wait();
+    // Worker kẹt trong driver VGA có thể không chịu tắt hẳn: chờ có hạn, quạt CPU không được chờ theo.
+    let status = (0..25).find_map(|i| {
+        if i > 0 { std::thread::sleep(Duration::from_millis(200)) }
+        child.try_wait().transpose()
+    }).unwrap_or_else(|| Err(std::io::ErrorKind::TimedOut.into()));
+    // Quạt CPU luôn được lo trước; sau đó mới tới quạt VGA, có giới hạn thời gian.
+    let gpu_back = || {
+        if let Some(rx) = give_back_gpu(Log(log.0.clone()), "canh") { let _ = rx.recv_timeout(Duration::from_secs(8)); }
+    };
     if matches!(&status, Ok(s) if s.success()) {
         log.line("canh: worker thoát bình thường");
+        gpu_back();
         return 0;
     }
     log.line(&format!("canh: worker hỏng ({status:?}), giành lại quạt"));
     // Lúc đầu có thể chip đang bận nên không mở được: thử lại.
     let retry = || { std::thread::sleep(Duration::from_millis(500)); open_board().ok() };
-    let Some(b) = board.or_else(|| (0..6).find_map(|_| retry())) else { return 1 };
+    let Some(b) = board.or_else(|| (0..6).find_map(|_| retry())) else { gpu_back(); return 1 };
     // Cổng app đang chỉnh: phải trả dù BIOS vốn giữ nó ở một mức cố định.
     let text = read_small(&log.pick());
     let ours = chosen(&text, b.chip(), b.channels()).or(b.known_cpu_channel().filter(|_| text.trim().is_empty()));
@@ -386,6 +512,7 @@ fn supervise(log: &Log, args: &[String]) -> i32 {
     for i in (0..b.channels()).filter(|&i| b.writable(i) && (ours == Some(i) || b.original_is_auto(i))) {
         if ours == Some(i) || !b.fan(i).is_ok_and(|f| !f.manual) { fine &= hand_back(&b, i, log, "canh") }
     }
+    gpu_back();
     if fine { 1 } else { 4 }
 }
 

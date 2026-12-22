@@ -20,6 +20,22 @@ pub enum Duty {
     ReadOnly,
 }
 
+/// Quạt VGA đang do ai chỉnh, theo fand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gpu {
+    /// Nhật ký không có cột này (fand cũ): coi như chưa chỉnh được.
+    #[default]
+    Unknown,
+    /// Driver của card tự chỉnh.
+    Card,
+    /// App đang chỉnh.
+    On,
+    /// Card này không cho chỉnh.
+    None,
+    /// Card không nghe lời nên app đã trả quạt lại cho card.
+    Bad,
+}
+
 /// Số liệu mới nhất. Số nào không đo được là NaN.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
@@ -36,6 +52,8 @@ pub struct Status {
     /// Cổng quạt CPU đang được chỉnh, và mức thấp nhất app cho nó chạy (%).
     pub channel: Option<usize>, pub floor: f32,
     pub chip: String, pub duty: Duty,
+    /// Quạt VGA: chế độ fand đang dùng, mức thấp nhất (0 là không chỉnh được), ai đang chỉnh.
+    pub gpu_mode: String, pub gpu_floor: f32, pub gpu: Gpu,
 }
 
 /// Một dòng số liệu: thời điểm và các cột.
@@ -63,6 +81,8 @@ fn parse(text: &str, now: u64) -> Option<Status> {
         channel: f.get(24).and_then(|s| s.parse().ok()), floor: Some(n(25)).filter(|v| (30.0..=60.0).contains(v)).unwrap_or(fancore::MIN_DUTY),
         chip: f.get(26).unwrap_or(&"").to_string(),
         duty: match f.get(27) { Some(&"pick") => Duty::Pick, Some(&"test") => Duty::Test, Some(&"bad") => Duty::Bad, Some(&"none") => Duty::ReadOnly, _ => Duty::On },
+        gpu_mode: f.get(28).unwrap_or(&"").to_string(), gpu_floor: Some(n(30)).filter(|v| (0.0..=100.0).contains(v)).unwrap_or(0.0),
+        gpu: match f.get(31) { Some(&"card") => Gpu::Card, Some(&"on") => Gpu::On, Some(&"none") => Gpu::None, Some(&"bad") => Gpu::Bad, _ => Gpu::Unknown },
     })
 }
 fn tail(path: &str) -> String {
@@ -109,6 +129,16 @@ mod tests {
         let old: String = LOG.lines().take(2).collect::<Vec<_>>().join("\n");
         let s = parse(&old, 101).unwrap();
         assert!(s.cpu == 71.2 && s.vrm.is_nan() && s.profile.is_empty() && s.ram.is_empty() && s.fans.is_empty() && s.channel.is_none() && s.floor == 60.0);
+    }
+    #[test]
+    fn reads_gpu_columns_and_logs_without_them() {
+        let s = parse(LOG, 104).unwrap();
+        assert_eq!((s.gpu, s.gpu_mode.as_str(), s.gpu_floor, s.duty), (Gpu::Unknown, "", 0.0, Duty::On));
+        for (state, want, pct, floor) in [("card", Gpu::Card, "NaN", 40.0), ("on", Gpu::On, "62", 43.0), ("none", Gpu::None, "NaN", 0.0), ("bad", Gpu::Bad, "70", 40.0), ("lạ", Gpu::Unknown, "NaN", 0.0)] {
+            let text = format!("{},chuan,{pct},{floor},{state}\n", LOG.trim_end());
+            let s = parse(&text, 104).unwrap();
+            assert_eq!((s.gpu, s.gpu_mode.as_str(), s.gpu_floor, s.duty, s.profile.as_str()), (want, "chuan", floor, Duty::On, "em"), "{state}");
+        }
     }
     #[test]
     fn stopped_when_old_or_ended() {

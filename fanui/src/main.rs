@@ -4,6 +4,7 @@
 //! Cách dùng: fanui [<fand.exe> <file log>]. Không ghi gì thì dùng fand.exe nằm cạnh fanui.exe
 //! và thư mục %LOCALAPPDATA%\CpuFanControl3D.
 #![windows_subsystem = "windows"]
+use fanui::fans::{FanSet, CPU, KINDS, VGA};
 use fanui::layout::Machine;
 use fanui::model::{BG, DEVS};
 use fanui::raster::P;
@@ -37,8 +38,8 @@ const T_MOVE: usize = 3;
 /// Thời gian trượt khi cắm hoặc rút (giây).
 const SLIDE: f32 = 0.38;
 
-/// Đang kéo điểm `i` của đường quạt: đường quạt lúc bắt đầu, chỗ bấm chuột, và đã kéo đi chưa.
-struct Grab { i: usize, curve: fancore::Curve, start: P, moved: bool }
+/// Đang kéo điểm `i` của đường quạt `tab` (CPU hay VGA): đường quạt lúc bắt đầu, chỗ bấm chuột, và đã kéo đi chưa.
+struct Grab { tab: usize, i: usize, curve: fancore::Curve, start: P, moved: bool }
 struct Drag { last: (i32, i32), start: (i32, i32), moved: bool }
 struct App {
     exe: String, log: String,
@@ -56,8 +57,8 @@ struct App {
     /// Góc và vệt mờ của cánh quạt chipset, và lúc cập nhật gần nhất.
     spin: Spin, spun: Instant,
     icon: HICON, taskbar: u32,
-    /// Số giây còn chờ fand bật hoặc dừng, và chờ fand nhận chế độ mới.
-    busy: u32, mode_wait: u32, tick_count: u32,
+    /// Số giây còn chờ fand bật hoặc dừng.
+    busy: u32, tick_count: u32,
     /// Vừa bấm bật, chưa thấy fand chạy.
     starting: bool,
 }
@@ -121,25 +122,21 @@ unsafe fn refresh(h: HWND) {
     let mut p: POINT = std::mem::zeroed();
     GetCursorPos(&mut p);
     let under = WindowFromPoint(p);
-    let Some((power, ready, tags, failed)) = with(|a| {
+    let Some((power, ready, tags, closed, failed)) = with(|a| {
         let s = status::read(&a.log);
         a.busy = if s.is_some() != a.s.status.is_some() { 0 } else { a.busy.saturating_sub(1) };
-        if let Some(i) = s.as_ref().and_then(|s| MODES.iter().position(|m| m.0 == s.profile)) {
-            if a.mode_wait == 0 { a.s.mode = i; a.s.editing &= a.s.custom() }
-        }
         a.starting &= s.is_none();
         let failed = a.starting && a.busy == 0;
         a.starting &= !failed;
-        if let Some(floor) = s.as_ref().map(|s| s.floor).filter(|f| *f != a.s.floor && a.grab.is_none()) {
-            a.s.floor = floor;
-            a.s.curve = above(saved_curve(&a.log, floor), floor);
-        }
-        a.mode_wait = a.mode_wait.saturating_sub(1);
+        for (i, fan) in a.s.fans.iter_mut().enumerate() { fan.follow(i, &a.log, s.as_ref(), a.grab.as_ref().is_some_and(|g| g.tab == i)) }
         a.tick_count = a.tick_count.wrapping_add(1);
         let shown = |s: &State| s.temperatures().iter().map(|t| t.value.round() as i32).collect::<Vec<_>>();
         let (old, was) = (shown(&a.s), a.s.status.is_some());
         a.s.status = s;
         a.s.busy = a.busy > 0;
+        // Chế độ không còn là Tùy chỉnh, hoặc card không chỉnh được nữa, thì đóng bảng sửa.
+        let closed = a.s.editing && !(a.s.custom() && a.s.enabled(MODE));
+        if closed { a.s.editing = false; a.s.knob = None }
         // Khi ẩn chỉ cần số của VGA cho biểu tượng khay, đọc thưa hơn.
         if visible || a.tick_count % 5 == 0 { a.s.live = a.system.read() }
         if visible { a.s.health = devices::health() }
@@ -151,9 +148,10 @@ unsafe fn refresh(h: HWND) {
         // Con trỏ ra thẳng ngoài cửa sổ từ một nút thì cửa sổ không được báo.
         let left = matches!(a.s.hot, Some(Hot::Dev(i)) if !a.s.looks[DEVICE + i].hover) && under != h;
         if left { a.s.hot = None }
-        (a.buttons[POWER], a.busy == 0, moved || left || old != shown(&a.s) || was != a.s.status.is_some() || a.s.hot.is_some() || a.s.machine.laptop, failed.then(|| status::failure(&a.log)))
+        (a.buttons[POWER], a.busy == 0, moved || left || old != shown(&a.s) || was != a.s.status.is_some() || a.s.hot.is_some() || a.s.machine.laptop, closed, failed.then(|| status::failure(&a.log)))
     }) else { return };
     tray(h, NIM_MODIFY);
+    if closed && drop_knob(h) { ReleaseCapture(); }
     place_controls(h);
     EnableWindow(power, ready as i32);
     if !visible { return }
@@ -262,11 +260,14 @@ unsafe fn layout(h: HWND) {
 }
 /// Đặt các nút vào chỗ, ẩn những nút không dùng lúc này.
 unsafe fn place_controls(h: HWND) {
-    let Some(all) = with(|a| std::array::from_fn::<_, COUNT, _>(|i| (a.buttons[i], a.area(a.s.control(i), 0.0), a.s.has_control(i)))) else { return };
+    let Some(all) = with(|a| std::array::from_fn::<_, COUNT, _>(|i| (a.buttons[i], a.area(a.s.control(i), 0.0), a.s.has_control(i), a.s.enabled(i)))) else { return };
     let focus = GetFocus();
-    for (i, (b, r, on)) in all.into_iter().enumerate() {
-        // Nút sắp ẩn mà đang giữ bàn phím thì chuyển cho nút còn hiện.
-        if !on && b == focus { SetFocus(if all[EDIT].2 { all[EDIT].0 } else { all[MODE + with(|a| a.s.mode).unwrap_or(0)].0 }); }
+    let Some((tab, mode)) = with(|a| (a.s.tab, a.s.fan().mode)) else { return };
+    for (i, (b, r, on, enabled)) in all.into_iter().enumerate() {
+        // Nút sắp ẩn hoặc tắt mà đang giữ bàn phím thì chuyển cho nút còn dùng được.
+        if (!on || !enabled) && b == focus { SetFocus(if all[EDIT].2 { all[EDIT].0 } else if all[MODE + mode].3 { all[MODE + mode].0 } else { all[TAB + tab].0 }); }
+        // Chỉ các nút chế độ mới bị tắt; nút bật/dừng do chỗ khác lo.
+        if (MODE..EDIT).contains(&i) && (IsWindowEnabled(b) != 0) != enabled { EnableWindow(b, enabled as i32); }
         let mut now: RECT = std::mem::zeroed();
         GetWindowRect(b, &mut now);
         MapWindowPoints(null_mut(), h, &mut now as *mut RECT as _, 2);
@@ -324,13 +325,28 @@ unsafe fn pick_fan(h: HWND) {
     };
     if with(|a| std::fs::write(format!("{}.fan", a.log), &text).is_ok()) == Some(false) { alert(h, "Không lưu được cổng quạt.") }
 }
+/// Đổi thẻ CPU / VGA. Đang kéo dở thì lưu vào đúng quạt đó rồi mới đổi, và đóng bảng sửa.
+unsafe fn switch_tab(h: HWND, tab: usize) {
+    if drop_knob(h) { ReleaseCapture(); }
+    let names = with(|a| {
+        if a.s.tab == tab { return None }
+        (a.s.tab, a.s.editing, a.s.knob) = (tab, false, None);
+        Some(std::array::from_fn::<_, 6, _>(|i| (a.buttons[MODE + i], mode_label(tab, i))))
+    }).flatten();
+    for (b, s) in names.into_iter().flatten() { SetWindowTextW(b, wide(&s).as_ptr()); }
+    place_controls(h);
+    redraw(h, RIGHT_AREA, 0.0);
+}
+/// Tên nút chế độ cho trình đọc màn hình.
+fn mode_label(tab: usize, i: usize) -> String { format!("Chế độ quạt {}: {}", KINDS[tab].name, KINDS[tab].modes[i].1) }
 unsafe fn choose_mode(h: HWND, i: usize) {
     let r = with(|a| {
-        let r = std::fs::write(format!("{}.mode", a.log), MODES[i].0);
-        // Chờ fand nhận chế độ mới rồi mới tin vào nhật ký.
+        let tab = a.s.tab;
+        if !a.s.enabled(MODE + i) { return true }
+        let ok = a.s.fans[tab].choose(tab, &a.log, i);
         // Vừa chọn Tùy chỉnh thì mở luôn bảng sửa đường quạt.
-        if r.is_ok() { a.s.mode = i; a.mode_wait = 4; a.s.editing = a.s.custom(); a.s.knob = None }
-        r.is_ok()
+        if ok { a.s.editing = a.s.custom(); a.s.knob = None }
+        ok
     });
     place_controls(h);
     redraw(h, RIGHT_AREA, 0.0);
@@ -342,21 +358,9 @@ unsafe fn toggle_editor(h: HWND) {
     place_controls(h);
     redraw(h, RIGHT_AREA, 0.0);
 }
-/// Đường quạt người dùng đã lưu, không có thì là đường mặc định.
-fn saved_curve(log: &str, floor: f32) -> fancore::Curve {
-    std::fs::read_to_string(format!("{log}.curve")).ok().and_then(|s| fancore::parse_curve(&s)).unwrap_or(fancore::custom_default(floor))
-}
-/// Đường quạt thật sự được dùng: điểm nào thấp hơn mức thấp nhất thì nâng lên.
-fn above(c: fancore::Curve, floor: f32) -> fancore::Curve { c.map(|(t, d)| (t, d.max(floor))) }
-/// Lưu đường quạt; fand tự nhận trong vòng một giây.
-unsafe fn save_curve(h: HWND) {
-    let r = with(|a| {
-        // Điểm chỉ bị nâng lên để hiện, người dùng không đụng tới, thì giữ số cũ: mức thấp nhất có thể hạ xuống lại sau.
-        let old = saved_curve(&a.log, a.s.floor);
-        let (shown, mut c) = (above(old, a.s.floor), a.s.curve);
-        for i in 0..c.len() { if c[i] == shown[i] { c[i] = old[i] } }
-        std::fs::write(format!("{}.curve", a.log), fancore::curve_text(&c)).is_ok()
-    });
+/// Lưu đường quạt của CPU hoặc VGA.
+unsafe fn save_curve(h: HWND, tab: usize) {
+    let r = with(|a| a.s.fans[tab].save(tab, &a.log));
     place_controls(h);
     redraw(h, RIGHT_AREA, 0.0);
     if r == Some(false) { alert(h, "Không lưu được đường quạt.") }
@@ -364,8 +368,8 @@ unsafe fn save_curve(h: HWND) {
 /// Phím mũi tên trên một điểm của đường quạt: đổi 1 °C hoặc 1%.
 unsafe fn nudge(h: HWND, i: usize, key: usize) {
     let (t, d) = match key as u16 { VK_LEFT => (-1.0, 0.0), VK_RIGHT => (1.0, 0.0), VK_UP => (0.0, 1.0), VK_DOWN => (0.0, -1.0), _ => return };
-    with(|a| { let p = a.s.curve[i]; fancore::move_point(&mut a.s.curve, i, (p.0 + t, p.1 + d), a.s.floor) });
-    save_curve(h);
+    let tab = with(|a| { let tab = a.s.tab; let p = a.s.fans[tab].curve[i]; a.s.fans[tab].move_point(tab, i, (p.0 + t, p.1 + d)); tab });
+    if let Some(tab) = tab { save_curve(h, tab) }
 }
 /// Các điểm là nút thật để dùng được bằng bàn phím, nhưng chuột thì đi xuyên qua tới cửa sổ chính.
 unsafe extern "system" fn knob_proc(b: HWND, m: u32, w: WPARAM, l: LPARAM, i: usize, _: usize) -> LRESULT {
@@ -378,8 +382,8 @@ unsafe extern "system" fn knob_proc(b: HWND, m: u32, w: WPARAM, l: LPARAM, i: us
 }
 /// Kết thúc việc kéo một điểm và lưu lại.
 unsafe fn drop_knob(h: HWND) -> bool {
-    let moved = with(|a| a.grab.take().map(|g| g.moved)).flatten();
-    if moved == Some(true) { save_curve(h) }
+    let moved = with(|a| a.grab.take().map(|g| (g.tab, g.moved))).flatten();
+    if let Some((tab, true)) = moved { save_curve(h, tab) }
     moved.is_some()
 }
 unsafe fn show(h: HWND) { ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW }); SetForegroundWindow(h); }
@@ -467,7 +471,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_DRAWITEM => { button_changed(h, &*(l as *const DRAWITEMSTRUCT)); return 1 }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if knob(point(l)).is_some() => {
             let i = knob(point(l)).unwrap_or(0);
-            let b = with(|a| { a.grab = Some(Grab { i, curve: a.s.curve, start: a.logic(point(l)), moved: false }); a.s.knob = Some(i); a.buttons[POINT + i] });
+            let b = with(|a| { a.grab = Some(Grab { tab: a.s.tab, i, curve: a.s.fan().curve, start: a.logic(point(l)), moved: false }); a.s.knob = Some(i); a.buttons[POINT + i] });
             if let Some(b) = b { SetFocus(b); }
             SetCapture(h);
             redraw(h, RIGHT_AREA, 0.0);
@@ -488,11 +492,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 g.moved |= (now.0 - g.start.0).hypot(now.1 - g.start.1) > 3.0;
                 if !g.moved { return Some(false) }
                 // Luôn tính từ đường quạt lúc bắt đầu, để kéo quá tay rồi kéo về thì các điểm khác cũng về chỗ cũ.
-                let floor = a.s.floor;
-                let ((t0, d0), (t1, d1), mut c) = (from_plot(g.start, floor), from_plot(now, floor), g.curve);
-                let (t, d) = c[g.i];
-                fancore::move_point(&mut c, g.i, (t + t1 - t0, d + d1 - d0), floor);
-                Some(std::mem::replace(&mut a.s.curve, c) != c)
+                let fan = &mut a.s.fans[g.tab];
+                let ((t0, d0), (t1, d1)) = (from_plot(g.start, fan.floor), from_plot(now, fan.floor));
+                let (t, d) = g.curve[g.i];
+                let before = std::mem::replace(&mut fan.curve, g.curve);
+                fan.move_point(g.tab, g.i, (t + t1 - t0, d + d1 - d0));
+                Some(fan.curve != before)
             }).flatten();
             if let Some(moved) = moved {
                 if moved { redraw(h, RIGHT_AREA, 0.0) }
@@ -551,9 +556,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 i if i < POWER => toggle_device(h, i - DEVICE),
                 POWER => toggle_power(h),
                 EDIT => toggle_editor(h),
-                RESET => { with(|a| a.s.curve = fancore::custom_default(a.s.floor)); save_curve(h) }
+                RESET => { if let Some(tab) = with(|a| { let tab = a.s.tab; a.s.fans[tab].reset(tab); tab }) { save_curve(h, tab) } }
                 PICK => pick_fan(h),
                 i if i < EDIT => choose_mode(h, i - MODE),
+                i if i >= TAB => switch_tab(h, i - TAB),
                 _ => {}
             },
             SHOW => show(h),
@@ -615,27 +621,28 @@ fn main() {
         let h = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, null_mut(), null_mut(), inst, null());
 
         let status = status::read(&log);
-        let saved = std::fs::read_to_string(format!("{log}.mode")).unwrap_or_default();
         let system = System::new();
         let (devices, info) = (devices::read(), system::info());
         let machine = Machine::new(&info.board, &devices);
         let want = std::array::from_fn(|i| machine.rows.get(i).is_some_and(|r| r.filled));
-        let floor = status.as_ref().map_or(fancore::MIN_DUTY, |s| s.floor);
-        let curve = above(saved_curve(&log, floor), floor);
+        let fans = [CPU, VGA].map(|i| FanSet::load(i, &log, status.as_ref()));
         let mut names: Vec<String> = if machine.laptop { fanui::laptop::ANGLES.iter().map(|a| a.0).chain(LIDS.map(|l| l.0)).map(String::from).collect() }
             else { ANGLES.iter().map(|a| a.0).chain(["Hiện nhiệt độ trên main", "Hiện tên các cổng trên main"]).map(String::from).collect() };
         names.extend((0..DEVS).map(|i| machine.rows.get(i).map_or(String::new(), |r| format!("{}: cắm hoặc rút trên hình", r.name))));
         names.push("Bật hoặc dừng chỉnh quạt".into());
-        names.extend(["Tự động", "Êm", "Chuẩn", "Mát", "Tối đa", "Tùy chỉnh"].map(|m| format!("Chế độ {m}")));
+        names.extend((0..6).map(|i| mode_label(CPU, i)));
         names.extend(["Mở hoặc đóng bảng sửa đường quạt", "Đưa đường quạt về mặc định", "Chọn quạt CPU"].map(String::from));
         names.extend((1..=5).map(|i| format!("Điểm {i} của đường quạt")));
+        names.extend(KINDS.iter().map(|k| format!("Quạt {}", k.name)));
         let buttons = std::array::from_fn(|i| CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(&names[i]).as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32, 0, 0, 10, 10, h, (BUTTON0 + i) as _, inst, null()));
-        for (i, b) in buttons[POINT..].iter().enumerate() { SetWindowSubclass(*b, Some(knob_proc), i, 0); }
+        for (i, b) in buttons[POINT..TAB].iter().enumerate() { SetWindowSubclass(*b, Some(knob_proc), i, 0); }
+        // Phím Tab đi từ nút bật/dừng sang hai thẻ rồi mới tới các nút chế độ.
+        for (after, b) in [(POWER, TAB), (TAB, TAB + 1)] { SetWindowPos(buttons[b], buttons[after], 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
         let (art, spots) = Art::new(&devices, &machine);
         let mut s = State {
-            status, live: system.read(), health: devices::health(), info, devices, machine, spots, io: ports::latest(false), mode: mode_index(&saved), busy: false,
+            status, live: system.read(), health: devices::health(), info, devices, machine, spots, io: ports::latest(false), fans, tab: CPU, busy: false,
             yaw: 0.0, pitch: 0.0, spin: 0.0, disc: false, zoom: 1.0, lid: 0.0, rotor: 0.0, blur: 0.0, plugged: [0.0; DEVS], looks: [Look::default(); COUNT], shown: 0, hot: None,
-            curve, editing: false, knob: None, floor,
+            editing: false, knob: None,
         };
         let start = s.angle(1);
         s.disc = s.machine.laptop;
@@ -644,7 +651,7 @@ fn main() {
             // Lúc mở, từng thiết bị lần lượt được cắm vào.
             want, slide: std::array::from_fn(|i| -0.6 - 0.4 * i as f32), goal: Some((start.1, start.2, start.3)), lid: start.4, tick: Instant::now(),
             spin: Spin::default(), spun: Instant::now(),
-            icon, taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), busy: 0, mode_wait: 0, tick_count: 0, starting: false,
+            icon, taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), busy: 0, tick_count: 0, starting: false,
         };
         APP.with(|x| *x.borrow_mut() = Some(app));
 

@@ -2,6 +2,7 @@
 
 pub mod cpu;
 pub mod gpu;
+pub mod gpufan;
 pub mod hw;
 pub mod pilot;
 pub mod smbus;
@@ -20,9 +21,23 @@ pub const MIN_DUTY: f32 = 60.0;
 /// Quạt có báo tốc độ được chạy chậm tới mức này (%): nó mà đứng thì app thấy ngay và cho chạy 100%.
 pub const LOW_DUTY: f32 = 30.0;
 
+/// Quạt VGA không bao giờ bị đặt dưới mức này (%), kể cả khi driver cho thấp hơn.
+pub const GPU_FLOOR: f32 = 40.0;
+/// Điểm cuối cố định của đường tùy chỉnh VGA.
+pub const GPU_LAST: Point = (85.0, 100.0);
+/// Khoảng nhiệt độ được đặt điểm cho VGA.
+pub const GPU_TEMPS: (f32, f32) = (40.0, 83.0);
+pub const GPU_CUSTOM_DEFAULT: Curve = [(45.0, 45.0), (55.0, 52.0), (65.0, 62.0), (74.0, 76.0), (80.0, 90.0)];
+/// Chế độ quạt VGA; "card" là để driver tự chỉnh, app không ghi gì vào card.
+pub const GPU_MODES: [&str; 6] = ["card", "em", "chuan", "mat", "toida", "tuychinh"];
+
 /// Đọc đường quạt từ nội dung file `.curve`: "60:60 70:64 ..." và dấu xuống dòng ở cuối.
 /// Thiếu, thừa hoặc ra ngoài giới hạn an toàn thì không nhận.
 pub fn parse_curve(text: &str) -> Option<Curve> {
+    parse_curve_in(text, CUSTOM_TEMPS)
+}
+/// Như trên, với khoảng nhiệt độ được đặt điểm cho trước.
+pub fn parse_curve_in(text: &str, temps: (f32, f32)) -> Option<Curve> {
     let line = text.strip_suffix('\n')?;
     let mut c = Curve::default();
     let mut n = 0;
@@ -31,7 +46,7 @@ pub fn parse_curve(text: &str) -> Option<Curve> {
         *c.get_mut(n)? = (t.parse().ok()?, d.parse().ok()?);
         n += 1;
     }
-    let inside = |&(t, d): &Point| (CUSTOM_TEMPS.0..=CUSTOM_TEMPS.1).contains(&t) && (LOW_DUTY..=100.0).contains(&d);
+    let inside = |&(t, d): &Point| (temps.0..=temps.1).contains(&t) && (LOW_DUTY..=100.0).contains(&d);
     let rising = c.windows(2).all(|w| w[1].0 - w[0].0 >= CUSTOM_GAP && w[1].1 >= w[0].1);
     (n == c.len() && c.iter().all(inside) && rising).then_some(c)
 }
@@ -41,9 +56,12 @@ pub fn curve_text(c: &Curve) -> String {
 /// Kéo điểm `i` tới chỗ mới. Nhiệt độ dừng lại sát điểm bên cạnh; mức quạt thì đẩy các điểm khác theo,
 /// để đường quạt không bao giờ đi xuống khi nóng lên.
 pub fn move_point(c: &mut Curve, i: usize, to: Point, floor: f32) {
+    move_point_in(c, i, to, floor, CUSTOM_TEMPS)
+}
+pub fn move_point_in(c: &mut Curve, i: usize, to: Point, floor: f32, temps: (f32, f32)) {
     let gap = |n: usize| n as f32 * CUSTOM_GAP;
-    let low = if i == 0 { CUSTOM_TEMPS.0 } else { c[i - 1].0 + CUSTOM_GAP }.max(CUSTOM_TEMPS.0 + gap(i));
-    let high = if i + 1 == c.len() { CUSTOM_TEMPS.1 } else { c[i + 1].0 - CUSTOM_GAP }.min(CUSTOM_TEMPS.1 - gap(c.len() - 1 - i));
+    let low = if i == 0 { temps.0 } else { c[i - 1].0 + CUSTOM_GAP }.max(temps.0 + gap(i));
+    let high = if i + 1 == c.len() { temps.1 } else { c[i + 1].0 - CUSTOM_GAP }.min(temps.1 - gap(c.len() - 1 - i));
     if !to.0.is_finite() || !to.1.is_finite() || low > high { return }
     let d = to.1.round().clamp(floor, 100.0);
     c[i] = (to.0.round().clamp(low, high), d);
@@ -119,6 +137,39 @@ impl Config {
     /// Chế độ tùy chỉnh. Mức tối thiểu và chạy 100% khi quá nóng vẫn giữ như mọi chế độ khác.
     pub fn custom(c: &Curve, floor: f32) -> Self {
         Self { curve: c.iter().copied().chain([(88.0, 100.0)]).collect(), min_duty: floor, ..Self::cpu_7800x3d() }
+    }
+
+    /// Chế độ quạt VGA, cho card có mức thấp nhất là `floor`. `None` là để card tự chỉnh
+    /// ("card", tên lạ hoặc rỗng).
+    pub fn gpu(name: &str, floor: f32) -> Option<(&'static str, Self)> {
+        let (name, curve): (_, &[Point]) = match name.trim() {
+            "em" => ("em", &[(60.0, 40.0), (70.0, 50.0), (78.0, 65.0), (83.0, 85.0), (85.0, 100.0)]),
+            "chuan" => ("chuan", &[(50.0, 45.0), (60.0, 55.0), (70.0, 68.0), (78.0, 85.0), (85.0, 100.0)]),
+            "mat" => ("mat", &[(45.0, 55.0), (55.0, 65.0), (65.0, 80.0), (75.0, 95.0), (80.0, 100.0)]),
+            "toida" => ("toida", &[(0.0, 100.0)]),
+            "tuychinh" => return Some(("tuychinh", Self::gpu_custom(&GPU_CUSTOM_DEFAULT, floor))),
+            _ => return None,
+        };
+        Some((name, Self::gpu_with(curve.to_vec(), floor)))
+    }
+    /// Đường tùy chỉnh của VGA; điểm (85 °C, 100%) được thêm sẵn.
+    pub fn gpu_custom(c: &Curve, floor: f32) -> Self {
+        Self::gpu_with(c.iter().copied().chain([GPU_LAST]).collect(), floor)
+    }
+    fn gpu_with(mut curve: Vec<Point>, floor: f32) -> Self {
+        for p in &mut curve { p.1 = p.1.max(floor).min(100.0) }
+        Self {
+            curve,
+            strong: vec![],
+            min_duty: floor,
+            critical_temp: 85.0,
+            critical_secs: 3.0,
+            release_temp: 78.0,
+            tau_up: 6.0,
+            tau_down: 20.0,
+            deadband: 3.0,
+            sensor_timeout: 3.0,
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -442,6 +493,39 @@ mod tests {
         assert_eq!(c.map(|p| p.1), [60.0, 85.0, 85.0, 85.0, 88.0], "đẩy các điểm sau lên theo");
         move_point(&mut c, 3, (81.0, 62.0), MIN_DUTY);
         assert_eq!(c.map(|p| p.1), [60.0, 62.0, 62.0, 62.0, 88.0], "kéo các điểm trước xuống theo");
+    }
+
+    #[test]
+    fn gpu_curves_are_valid_and_never_below_the_quiet_one() {
+        for floor in [40.0, 55.0, 100.0] {
+            let em = Config::gpu("em", floor).unwrap().1;
+            for name in &GPU_MODES[1..] {
+                let (n, c) = Config::gpu(name, floor).unwrap();
+                assert!(n == *name && c.validate().is_ok() && c.min_duty == floor, "{name}");
+                assert_eq!((c.critical_temp, c.critical_secs, c.release_temp), (85.0, 3.0, 78.0));
+                assert_eq!((c.tau_up, c.tau_down, c.deadband, c.sensor_timeout), (6.0, 20.0, 3.0, 3.0));
+                for t in 0..=120 {
+                    let d = c.duty_at(t as f32);
+                    assert!(d >= floor && d <= 100.0 && d >= em.duty_at(t as f32), "{name} {t}: {d}");
+                }
+                assert_eq!(c.duty_at(85.0), 100.0);
+            }
+        }
+        for card in ["card", "", "linh tinh", "tudong"] { assert!(Config::gpu(card, 40.0).is_none()) }
+        assert_eq!(Config::gpu(" mat\n", 40.0).unwrap().0, "mat");
+    }
+
+    #[test]
+    fn gpu_custom_curve_has_its_own_temperatures() {
+        assert_eq!(parse_curve_in(&curve_text(&GPU_CUSTOM_DEFAULT), GPU_TEMPS), Some(GPU_CUSTOM_DEFAULT));
+        assert_eq!(parse_curve_in("45:45 55:52 65:62 74:76 85:90\n", GPU_TEMPS), None);
+        let mut c = GPU_CUSTOM_DEFAULT;
+        for i in 0..20_000u32 {
+            let r = |n: u32| (i.wrapping_mul(2_654_435_761).rotate_left(n) % 1000) as f32;
+            move_point_in(&mut c, (i % 5) as usize, (r(3) * 0.15 - 10.0, r(17) * 0.15 - 10.0), GPU_FLOOR, GPU_TEMPS);
+            assert_eq!(parse_curve_in(&curve_text(&c), GPU_TEMPS), Some(c), "{c:?}");
+            assert!(c.iter().all(|p| p.1 >= GPU_FLOOR) && Config::gpu_custom(&c, GPU_FLOOR).validate().is_ok());
+        }
     }
 
     #[test]
