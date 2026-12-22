@@ -100,9 +100,31 @@ Points of the built-in curves, as temperature (°C) : fan speed (%). The speed i
 - Tested: AMD Radeon RX 580. It is the only card the author has.
 - May work, not tested: other AMD cards of the same age (RX 400, RX 500, Vega), if their driver allows it.
 - Reading only for now: AMD RX 5000 and newer, NVIDIA and Intel cards. The mode buttons are disabled for them.
-- Laptops: this app cannot set laptop fans.
+- Laptops: the graphics card fan of a laptop is not set here. See "MSI laptop fan (experimental)".
 
 Try the program in Driver mode first and watch the temperatures. Then choose one other mode for a short time, and watch the temperatures and the speed again. Choose Driver again when you are done.
+
+## MSI laptop fan (experimental)
+
+**Status: never run on a real laptop. Tested only with simulated hardware.** New in version 0.5.0.
+
+On a supported MSI laptop the first tab is "Quạt laptop" (laptop fan). It switches between modes that are already built into the laptop. You cannot set a percentage or draw a curve.
+
+| Mode | What it does |
+|---|---|
+| Theo máy (the default) | The laptop controls its fan. The program writes nothing. |
+| Êm (quiet) | The silent mode of MSI. The laptop can be warmer and slower. |
+| Tối đa (maximum) | Cooler Boost: the fan runs as fast as it can. Very loud. |
+
+- **Which laptops:** only MSI laptops whose firmware name starts with `14P1IMS1.1` (Cyborg 14) or `14P1IWS1.1` (Creator M14). On any other laptop the program does not change the laptop fan.
+- **MSI Center must have been installed on the laptop.** The program uses an interface that MSI Center adds to Windows. Close MSI Center while you use this program, because both change the same setting. PawnIO is not needed for the laptop fan.
+- **The program asks you once** before the first change.
+- **Quiet and hot:** if the CPU stays at 90 °C or more for about 4 seconds, or its temperature cannot be read, the laptop goes back to automatic until it is cool again.
+- **Hand-back:** the program saves the original mode in `laptop.txt` in `C:\Program Files\CPU Fan Control 3D` before the first change. It puts the mode back when you choose "Theo máy", when fan control stops, and after a crash or freeze of its worker.
+- **If the laptop does not follow, or other software keeps changing the mode,** the program gives up after three tries and restores the original mode.
+- **If something looks wrong:** press "Dừng chỉnh quạt" and restart the laptop.
+
+Please report your result, good or bad, in an issue, with the last lines of `quat.log`.
 
 ## Safety rules
 
@@ -133,7 +155,8 @@ The rows marked as tested were checked on a real computer. Everything else is wr
 | Other motherboards | Not tested |
 | DDR5 memory temperature | Tested (reading), on the same computer |
 | DDR4 memory temperature | Not tested |
-| Laptops | Not tested. Most laptops do not let programs read or change their fans. |
+| MSI Cyborg 14 and Creator M14 laptop fan | Experimental. Not tested on a real laptop |
+| Other laptops | Not tested. No fan control |
 | Windows 10 | Not tested |
 
 Crash, freeze and stop: each one was tested on the real computer. The CPU fan went back to the BIOS and the graphics card fan went back to its driver every time. Sleep and resume, and a real Windows sign-out, were **not** tested.
@@ -143,7 +166,7 @@ If your computer is in the "not tested" group, the program may show wrong number
 ## What it cannot do
 
 - The graphics card fan is changed only in a mode other than Driver, and only on cards that the program can set. See "Graphics card fan".
-- Laptop fans cannot be set by this app. Most laptops do not let programs read or change their fans. Laptops are not tested.
+- Laptop fans cannot be set, except the experimental modes for two MSI laptops. See "MSI laptop fan (experimental)".
 - USB sockets are not reported, because Windows does not say which socket a USB device is in.
 - It changes only one motherboard port: the one used as the CPU fan. For the other ports it only shows the speed, where the chip reports it.
 
@@ -166,13 +189,15 @@ The window is in Vietnamese for now. The main words are:
 | Tối đa | Maximum | Fan always at 100% (can be loud) |
 | Tùy chỉnh | Custom | Uses your own fan curve |
 | Theo card | Driver | Graphics card fan: the driver controls it; the program writes nothing (default) |
+| Quạt laptop | Laptop fan | Fan modes of a supported MSI laptop |
+| Theo máy | Laptop default | The laptop controls its own fan; the program writes nothing (default) |
 | Quạt VGA | Graphics card fan | Quiet, Standard, Cool, Maximum and Custom, as above, for the graphics card fan |
 | Góc nhìn | View angle | Front, tilted, back and rear ports views of the 3D board |
 | Theo dõi hệ thống | System monitor | Temperatures, clocks, usage, fans and voltages |
 
 ## Where files are kept
 
-- `%LOCALAPPDATA%\CpuFanControl3D`: the log (`quat.log`), the chosen fan port (`quat.log.fan`), the chosen mode (`quat.log.mode`), the trial result (`quat.log.tested`), the custom curve (`quat.log.curve`), and the old log after it is renamed (`quat.log.old`). From version 0.4.0 the folder also holds the graphics card mode (`quat.log.gmode`) and its curve (`quat.log.gcurve`). The log has four extra columns for the graphics card: mode, percent asked for, lowest speed and state. You can delete these files. The program makes new ones when it needs them.
+- `%LOCALAPPDATA%\CpuFanControl3D`: the log (`quat.log`), the chosen fan port (`quat.log.fan`), the chosen mode (`quat.log.mode`), the trial result (`quat.log.tested`), the custom curve (`quat.log.curve`), and the old log after it is renamed (`quat.log.old`). From version 0.4.0 the folder also holds the graphics card mode (`quat.log.gmode`) and its curve (`quat.log.gcurve`). The log has four extra columns for the graphics card: mode, percent asked for, lowest speed and state. From version 0.5.0, on a laptop, it also holds the laptop fan mode (`quat.log.lmode`) and your answer to the first question (`quat.log.lok`). You can delete these files. The program makes new ones when it needs them.
 - `C:\Program Files\CPU Fan Control 3D`: the BIOS fan settings saved before the program first changes them. Only an administrator can write here. Do not delete it while fan control is in use. From version 0.4.0 it can also hold the marker file `gpu.txt`, which exists only while the graphics card fan is under program control. Do not delete it while fan control is in use.
 
 ## Build from source

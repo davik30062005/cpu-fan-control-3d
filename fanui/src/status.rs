@@ -36,6 +36,22 @@ pub enum Gpu {
     Bad,
 }
 
+/// Quạt laptop MSI đang do ai chỉnh, theo fand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Laptop {
+    /// Không phải laptop MSI, hoặc app chưa hỗ trợ máy này.
+    #[default]
+    None,
+    /// Máy tự chỉnh, app không đụng vào.
+    Own,
+    /// App đang giữ một chế độ của máy.
+    On,
+    /// Chọn êm nhưng CPU nóng nên tạm về tự động.
+    Hot,
+    /// Máy không làm theo.
+    Bad,
+}
+
 /// Số liệu mới nhất. Số nào không đo được là NaN.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
@@ -54,6 +70,8 @@ pub struct Status {
     pub chip: String, pub duty: Duty,
     /// Quạt VGA: chế độ fand đang dùng, mức thấp nhất (0 là không chỉnh được), ai đang chỉnh.
     pub gpu_mode: String, pub gpu_floor: f32, pub gpu: Gpu,
+    /// Laptop MSI: chế độ fand đang dùng, ai đang chỉnh.
+    pub lap_mode: String, pub lap: Laptop,
 }
 
 /// Một dòng số liệu: thời điểm và các cột.
@@ -83,6 +101,8 @@ fn parse(text: &str, now: u64) -> Option<Status> {
         duty: match f.get(27) { Some(&"pick") => Duty::Pick, Some(&"test") => Duty::Test, Some(&"bad") => Duty::Bad, Some(&"none") => Duty::ReadOnly, _ => Duty::On },
         gpu_mode: f.get(28).unwrap_or(&"").to_string(), gpu_floor: Some(n(30)).filter(|v| (0.0..=100.0).contains(v)).unwrap_or(0.0),
         gpu: match f.get(31) { Some(&"card") => Gpu::Card, Some(&"on") => Gpu::On, Some(&"none") => Gpu::None, Some(&"bad") => Gpu::Bad, _ => Gpu::Unknown },
+        lap_mode: f.get(32).unwrap_or(&"").to_string(),
+        lap: match f.get(33) { Some(&"may") => Laptop::Own, Some(&"on") => Laptop::On, Some(&"hot") => Laptop::Hot, Some(&"bad") => Laptop::Bad, _ => Laptop::None },
     })
 }
 fn tail(path: &str) -> String {
@@ -138,6 +158,14 @@ mod tests {
             let text = format!("{},chuan,{pct},{floor},{state}\n", LOG.trim_end());
             let s = parse(&text, 104).unwrap();
             assert_eq!((s.gpu, s.gpu_mode.as_str(), s.gpu_floor, s.duty, s.profile.as_str()), (want, "chuan", floor, Duty::On, "em"), "{state}");
+        }
+    }
+    #[test]
+    fn reads_laptop_columns() {
+        assert_eq!(parse(LOG, 104).unwrap().lap, Laptop::None);
+        for (state, want) in [("may", Laptop::Own), ("on", Laptop::On), ("hot", Laptop::Hot), ("bad", Laptop::Bad), ("none", Laptop::None), ("", Laptop::None)] {
+            let s = parse(&format!("{},card,NaN,0,none,em,{state}\n", LOG.trim_end()), 104).unwrap();
+            assert_eq!((s.lap, s.lap_mode.as_str(), s.gpu), (want, "em", Gpu::None), "{state}");
         }
     }
     #[test]

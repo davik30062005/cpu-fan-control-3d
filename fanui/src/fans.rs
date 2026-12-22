@@ -1,11 +1,13 @@
 //! Hai quạt app chỉnh được, CPU và VGA: mọi chỗ khác nhau giữa chúng nằm ở đây, phần còn lại dùng chung.
-use crate::scene::{GPU_VIEW_MODES, MODES};
+use crate::scene::{GPU_VIEW_MODES, LAPTOP_VIEW_MODES, MODES};
 use crate::icons::Icon;
-use crate::status::{Gpu, Status};
+use crate::status::{Gpu, Laptop, Status};
 use fancore::{Config, Curve, Point};
 
 pub const CPU: usize = 0;
 pub const VGA: usize = 1;
+/// Quạt laptop MSI: thay chỗ thẻ CPU khi app chạy trên laptop.
+pub const LAPTOP: usize = 2;
 
 /// Phần không đổi của một quạt.
 pub struct Kind {
@@ -21,24 +23,27 @@ pub struct Kind {
     pub last: Point,
     floor: f32,
 }
-pub const KINDS: [Kind; 2] = [
+pub const KINDS: [Kind; 3] = [
     Kind { name: "CPU", modes: MODES, fallback: 2, mode_file: "mode", curve_file: "curve", temps: fancore::CUSTOM_TEMPS, last: (88.0, 100.0), floor: fancore::MIN_DUTY },
     Kind { name: "VGA", modes: GPU_VIEW_MODES, fallback: 0, mode_file: "gmode", curve_file: "gcurve", temps: fancore::GPU_TEMPS, last: fancore::GPU_LAST, floor: fancore::GPU_FLOOR },
+    // Chỉ có chế độ sẵn của máy, không có đường quạt.
+    Kind { name: "laptop", modes: LAPTOP_VIEW_MODES, fallback: 0, mode_file: "lmode", curve_file: "lcurve", temps: fancore::CUSTOM_TEMPS, last: (88.0, 100.0), floor: fancore::MIN_DUTY },
 ];
 
 impl Kind {
     /// Số thứ tự của chế độ có tên này.
     pub fn mode_index(&self, name: &str) -> usize {
-        self.modes.iter().position(|m| m.0 == name.trim()).unwrap_or(self.fallback)
+        self.modes.iter().position(|m| !m.0.is_empty() && m.0 == name.trim()).unwrap_or(self.fallback)
     }
     /// Chế độ fand đang dùng theo nhật ký; None nếu nhật ký không nói.
     pub fn reported_mode(&self, s: &Status) -> Option<usize> {
-        let name = if self.name == "CPU" { &s.profile } else { &s.gpu_mode };
-        self.modes.iter().position(|m| m.0 == name)
+        let name = match self.name { "CPU" => &s.profile, "VGA" => &s.gpu_mode, _ => &s.lap_mode };
+        self.modes.iter().position(|m| !name.is_empty() && m.0 == name)
     }
     /// Mức thấp nhất fand báo; None nếu nó không báo.
     pub fn reported_floor(&self, s: &Status) -> Option<f32> {
         if self.name == "CPU" { return Some(s.floor) }
+        if self.name != "VGA" { return None }
         (s.gpu_floor > 0.0).then(|| s.gpu_floor.max(self.floor))
     }
     fn default_curve(&self, floor: f32) -> Curve {
@@ -112,6 +117,7 @@ impl FanSet {
     pub fn config(&self, which: usize) -> Option<Config> {
         let name = KINDS[which].modes[self.mode].0;
         match (which, self.custom(which)) {
+            (LAPTOP, _) => None,
             (CPU, true) => Some(Config::custom(&self.curve, self.floor)),
             (CPU, false) => Some(Config::fitted(name, self.floor).1),
             (_, true) => Some(Config::gpu_custom(&self.curve, self.floor)),
@@ -124,6 +130,9 @@ impl FanSet {
 pub fn vga_ready(status: Option<&Status>) -> bool {
     status.is_some_and(|s| matches!(s.gpu, Gpu::Card | Gpu::On | Gpu::Bad))
 }
+
+/// App có chỉnh được quạt laptop lúc này không.
+pub fn laptop_ready(status: Option<&Status>) -> bool { status.is_some_and(|s| s.lap != Laptop::None) }
 
 #[cfg(test)]
 mod tests {
@@ -170,6 +179,8 @@ mod tests {
 
     #[test]
     fn names_agree_with_fancore() {
+        assert_eq!(KINDS[LAPTOP].modes[..3].iter().map(|m| m.0).collect::<Vec<_>>(), fancore::msi::LAPTOP_MODES);
+        assert!(KINDS[LAPTOP].modes[3..].iter().all(|m| m.0.is_empty()) && KINDS[LAPTOP].mode_index("") == 0 && KINDS[LAPTOP].mode_index("chuan") == 0);
         assert_eq!(KINDS[VGA].modes.map(|m| m.0), fancore::GPU_MODES);
         for (i, m) in KINDS[VGA].modes.iter().enumerate() {
             let f = FanSet::new(VGA, i);

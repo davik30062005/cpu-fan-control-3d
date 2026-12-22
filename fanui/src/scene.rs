@@ -2,7 +2,7 @@
 //! Mọi vị trí tính bằng điểm ảnh logic trong khung `SIZE`.
 use crate::board::{self, mm, PLATE_LIFT, SOCKETS};
 use crate::devices::{Devices, SsdHealth};
-use crate::fans::{vga_ready, FanSet, CPU, KINDS};
+use crate::fans::{laptop_ready, vga_ready, FanSet, CPU, KINDS, LAPTOP};
 use crate::generic::{self, Spots};
 use crate::icons::{self, Icon};
 use crate::io::{self, Plug};
@@ -11,7 +11,7 @@ use crate::layout::{on_photo, ram_lines, ram_temps, Item, Machine, Place, Row};
 use crate::model::{Look as Look3, *};
 use crate::raster::*;
 use crate::ports::Ports;
-use crate::status::{Duty, Gpu, Status};
+use crate::status::{Duty, Gpu, Laptop as Lap, Status};
 use crate::system::{wide, Info, Live};
 use fancore::Point;
 use std::ptr::null_mut;
@@ -92,6 +92,8 @@ const SIDE_HEADS: [(f32, &str); 3] = [(14.0, "Góc nhìn"), (202.0, ""), (338.0,
 pub const MODES: [(&str, &str, Icon); 6] = [("tudong", "Tự động", Icon::Auto), ("em", "Êm", Icon::Quiet), ("chuan", "Chuẩn", Icon::Standard), ("mat", "Mát", Icon::Cool), ("toida", "Tối đa", Icon::Full), ("tuychinh", "Tùy chỉnh", Icon::Custom)];
 /// Các chế độ của quạt VGA, tên trong file `.gmode`.
 pub const GPU_VIEW_MODES: [(&str, &str, Icon); 6] = [("card", "Theo card", Icon::Auto), ("em", "Êm", Icon::Quiet), ("chuan", "Chuẩn", Icon::Standard), ("mat", "Mát", Icon::Cool), ("toida", "Tối đa", Icon::Full), ("tuychinh", "Tùy chỉnh", Icon::Custom)];
+/// Các chế độ của laptop MSI, tên trong file `.lmode`. Ô không có tên thì không hiện.
+pub const LAPTOP_VIEW_MODES: [(&str, &str, Icon); 6] = [("may", "Theo máy", Icon::Auto), ("em", "Êm", Icon::Quiet), ("toida", "Tối đa", Icon::Full), ("", "", Icon::Auto), ("", "", Icon::Auto), ("", "", Icon::Auto)];
 /// Thứ đang được trỏ vào: một dòng của danh sách RAM, SSD, hoặc một cổng quạt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hot { Dev(usize), Port(usize) }
@@ -120,7 +122,7 @@ pub struct State {
     pub spots: Option<Spots>,
     pub io: Arc<Ports>,
     /// Chế độ, đường quạt, mức thấp nhất của quạt CPU và quạt VGA; thẻ đang xem là quạt nào.
-    pub fans: [FanSet; 2],
+    pub fans: [FanSet; 3],
     pub tab: usize,
     /// Đang chờ fand bật hoặc dừng.
     pub busy: bool,
@@ -246,16 +248,20 @@ impl State {
         (name, yaw, pitch, spin, 0.0)
     }
     /// Quạt của thẻ đang xem.
-    pub fn fan(&self) -> &FanSet { &self.fans[self.tab] }
-    pub fn custom(&self) -> bool { self.fan().custom(self.tab) }
+    pub fn fan(&self) -> &FanSet { &self.fans[self.which()] }
+    pub fn custom(&self) -> bool { self.fan().custom(self.which()) }
+    /// Loại quạt của một thẻ: trên laptop thì thẻ đầu là quạt của máy.
+    pub fn kind(&self, tab: usize) -> usize { if tab == CPU && self.machine.laptop { LAPTOP } else { tab } }
+    pub fn which(&self) -> usize { self.kind(self.tab) }
+    fn lap(&self) -> Lap { self.status.as_ref().map_or(Lap::None, |s| s.lap) }
     /// Sáu nút chế độ có bấm được không: quạt VGA chỉ chỉnh được khi fand đang chạy và card cho phép.
-    fn ready(&self) -> bool { self.tab == CPU || vga_ready(self.status.as_ref()) }
+    fn ready(&self) -> bool { match self.which() { CPU => true, LAPTOP => laptop_ready(self.status.as_ref()), _ => vga_ready(self.status.as_ref()) } }
     pub fn enabled(&self, i: usize) -> bool { !(MODE..EDIT).contains(&i) || self.ready() }
     /// Ô chế độ được tô: không chỉnh được thì card đang tự lo, dù file có ghi gì.
     fn chosen(&self) -> usize { if self.ready() { self.fan().mode } else { 0 } }
     /// App có đang chỉnh quạt VGA không.
     fn drives_vga(&self) -> bool { self.status.as_ref().is_some_and(|s| s.gpu == Gpu::On) }
-    fn drives_cpu(&self) -> bool { self.status.as_ref().is_some_and(|s| matches!(s.duty, Duty::On | Duty::Test)) }
+    fn drives_cpu(&self) -> bool { self.status.as_ref().is_some_and(|s| matches!(s.duty, Duty::On | Duty::Test) || matches!(s.lap, Lap::On | Lap::Hot)) }
     /// Chỗ của một nút; các điểm của đường quạt đổi chỗ khi được kéo.
     pub fn control(&self, i: usize) -> R {
         if i < POINT { return CONTROLS[i] }
@@ -268,6 +274,7 @@ impl State {
         match i {
             DEVICE..POWER => self.row(i - DEVICE).is_some_and(|r| r.filled && r.dev.is_some()),
             REAR => self.machine.photo || self.machine.laptop,
+            i if (MODE..EDIT).contains(&i) => !KINDS[self.which()].modes[i - MODE].0.is_empty(),
             EDIT => self.custom() && self.ready(),
             PICK => self.status.as_ref().is_some_and(|s| !self.machine.own && s.duty != Duty::ReadOnly && s.fans.iter().any(|f| f.writable)),
             TAB.. => true,
@@ -684,7 +691,7 @@ impl State {
                 if look.focus { focus(f, k, r) }
             }
             let ready = self.ready();
-            for (i, m) in KINDS[self.tab].modes.iter().enumerate() {
+            for (i, m) in KINDS[self.which()].modes.iter().enumerate().filter(|m| !m.1.0.is_empty()) {
                 let (r, look, on) = (CONTROLS[MODE + i], self.looks[MODE + i], i == self.chosen());
                 if on {
                     f.poly_with(&rect(r[0] * k, r[1] * k, r[2] * k, r[3] * k), |_, y| mix(BG, if ready { 0x5A0E17 } else { 0x2C2C2C }, ((y / k - r[1]) / 100.0).powi(2)), 1.0);
@@ -700,7 +707,7 @@ impl State {
     fn readings(&self) -> Vec<Section> { if self.editing { vec![] } else { self.groups() } }
     /// Biểu đồ đường quạt với các điểm kéo được.
     fn plot(&self, f: &mut Frame, k: f32) {
-        let (fan, last) = (self.fan(), KINDS[self.tab].last);
+        let (fan, last) = (self.fan(), KINDS[self.which()].last);
         let floor = fan.floor;
         let on_plot = |p: Point| on_plot(p, floor);
         let (d0, d1) = plot_d(floor);
@@ -744,7 +751,7 @@ impl State {
     /// Ô ghi số của một điểm, dưới biểu đồ.
     fn cell(&self, i: usize) -> R { let w = (PLOT[2] - PLOT[0]) / 6.0; [PLOT[0] + i as f32 * w, 580.0, PLOT[0] + (i + 1) as f32 * w, 630.0] }
     fn plot_words(&self, w: &Words) {
-        let (fan, kind) = (self.fan(), &KINDS[self.tab]);
+        let (fan, kind) = (self.fan(), &KINDS[self.which()]);
         let (floor, last) = (fan.floor, kind.last);
         let on_plot = |p: Point| on_plot(p, floor);
         let percent = |v: f32| value(v, 0, "%").replace(" %", "%");
@@ -809,9 +816,22 @@ impl State {
     /// Dòng giải thích dưới các nút chế độ, và màu của nó.
     fn explain(&self) -> (u32, String) {
         let fan = self.fan();
-        let name = KINDS[self.tab].modes[fan.mode].0;
+        let name = KINDS[self.which()].modes[fan.mode].0;
         // Câu "70 °C quạt chạy bao nhiêu" lấy từ đúng đường quạt fand sẽ dùng.
-        let curve = |who: &str, lead: &str| fan.config(self.tab).map_or(String::new(), |c| format!("{lead}{who} 70 °C quạt chạy {:.0}%, 80 °C chạy {:.0}%. Từ {:.0} °C trở lên chạy 100%.", c.duty_at(70.0), c.duty_at(80.0), c.critical_temp));
+        let curve = |who: &str, lead: &str| fan.config(self.which()).map_or(String::new(), |c| format!("{lead}{who} 70 °C quạt chạy {:.0}%, 80 °C chạy {:.0}%. Từ {:.0} °C trở lên chạy 100%.", c.duty_at(70.0), c.duty_at(80.0), c.critical_temp));
+        if self.which() == LAPTOP {
+            return match (self.status.is_some(), self.lap()) {
+                (false, _) => (MUTED, "Hãy bấm Bật chỉnh quạt trước, rồi mới chọn được chế độ.".into()),
+                (_, Lap::None) => (MUTED, "App chưa hỗ trợ quạt của laptop này. Hãy dùng phần mềm của hãng, như MSI Center.".into()),
+                (_, Lap::Bad) if fan.wait == 0 => (HOT, "Máy không làm theo, có thể MSI Center đang chỉnh. Đóng MSI Center rồi chọn lại.".into()),
+                (_, Lap::Hot) if name == "em" => (HOT, "CPU đang nóng nên tạm bỏ chế độ êm. Máy nguội thì tự êm lại.".into()),
+                _ => (MUTED, match name {
+                    "em" => "Chế độ êm của MSI: quạt nhỏ hơn, máy ấm hơn và có thể chậm hơn. CPU từ 90 °C thì tự bỏ.".into(),
+                    "toida" => "Cooler Boost: quạt chạy hết cỡ, rất ồn.".into(),
+                    _ => "Máy tự chỉnh quạt, app không đụng vào.".into(),
+                }),
+            };
+        }
         if self.tab == CPU {
             return (MUTED, match name {
                 "tudong" => "Máy mát thì chạy êm; CPU hoặc VGA nóng lâu thì tự mạnh dần. CPU từ 88 °C trở lên chạy 100%.".into(),
@@ -856,6 +876,12 @@ impl State {
         w.put([224.0, 18.0, 836.0, 60.0], TITLE, TEXT, DT_LEFT, "Tổng quan");
         let vga = self.drives_vga();
         let (color, line) = match self.status.as_ref().map(|s| if s.duty == Duty::On { s.mode.as_str() } else { "" }) {
+            Some("") if self.lap() != Lap::None => match self.lap() {
+                Lap::Bad => (HOT, "Laptop không làm theo lệnh, app để máy tự chỉnh quạt."),
+                Lap::Hot => (HOT, "CPU đang nóng, app tạm để máy tự chỉnh quạt."),
+                Lap::On => (MUTED, "App đang giữ chế độ quạt bạn chọn. Tính năng thử nghiệm."),
+                _ => (MUTED, "Máy tự chỉnh quạt. Chọn một chế độ bên phải để đổi."),
+            },
             Some("") => match self.status.as_ref().map(|s| s.duty) {
                 Some(Duty::Pick) => (HOT, "Chưa biết quạt CPU cắm ở cổng nào. Bấm Chọn quạt CPU để app chỉnh được."),
                 Some(Duty::Test) => (MUTED, "Đang thử quạt: quạt chạy nhanh rồi chậm lại, mất khoảng 20 giây."),
@@ -911,7 +937,7 @@ impl State {
             }
         }
 
-        w.put([904.0, 102.0, 1300.0, 126.0], BODY, TEXT, DT_LEFT, &if self.editing { format!("Đường quạt {} tùy chỉnh", KINDS[self.tab].name) } else { "Theo dõi hệ thống".into() });
+        w.put([904.0, 102.0, 1300.0, 126.0], BODY, TEXT, DT_LEFT, &if self.editing { format!("Đường quạt {} tùy chỉnh", KINDS[self.which()].name) } else { "Theo dõi hệ thống".into() });
         if self.editing { self.plot_words(w) }
         for (x0, x1, y, name, rows) in self.readings() {
             w.put([x0, y, x1, y + 32.0], HEAD, TEXT, DT_LEFT, name);
@@ -921,13 +947,13 @@ impl State {
                 y += if part.is_some() { 31.0 } else { 23.0 };
             }
         }
-        for (i, kind) in KINDS.iter().enumerate() {
-            w.put(TABS[i], BODY, if i == self.tab { TEXT } else { MUTED }, DT_CENTER, &format!("Quạt {}", kind.name));
+        for i in 0..TABS.len() {
+            w.put(TABS[i], BODY, if i == self.tab { TEXT } else { MUTED }, DT_CENTER, &format!("Quạt {}", KINDS[self.kind(i)].name));
         }
         for (i, s) in [(EDIT, if self.editing { "Xong" } else { "Sửa đường quạt" }), (RESET, "Về mặc định")] {
             if self.has_control(i) { w.put(CONTROLS[i], BODY, TEXT, DT_CENTER, s) }
         }
-        for (i, m) in KINDS[self.tab].modes.iter().enumerate() {
+        for (i, m) in KINDS[self.which()].modes.iter().enumerate().filter(|m| !m.1.0.is_empty()) {
             let [x0, y0, x1, _] = CONTROLS[MODE + i];
             let color = match (self.ready(), i == self.chosen()) { (true, true) => TEXT, (true, false) => 0xC4C4C4, (false, true) => MUTED, (false, false) => 0x5A5A5A };
             w.put([x0, y0 + 64.0, x1, y0 + 88.0], BODY, color, DT_CENTER, m.1);
@@ -992,13 +1018,13 @@ mod tests {
         let n = f32::NAN;
         let status = gpu.map(|gpu| Status {
             cpu: 60.0, fan: 62.0, mode: "Normal".into(), system: n, vrm: n, chipset: n, chipset_rpm: n, pump_rpm: n, sysfan_rpm: n, v12: n, v5: n, v33: n, vcore: n,
-            profile: "chuan".into(), socket: n, pcie: n, ccd: n, ram: vec![], fans: vec![], channel: None, floor: 60.0, chip: String::new(), duty: Duty::On,
+            profile: "chuan".into(), socket: n, pcie: n, ccd: n, ram: vec![], fans: vec![], channel: None, floor: 60.0, chip: String::new(), duty: Duty::On, lap_mode: String::new(), lap: Lap::None,
             gpu_mode: "tuychinh".into(), gpu_floor: 40.0, gpu,
         });
         State {
             status, live: Live { cpu_mhz: n, cores: vec![], cpu_load: n, ram: n, disk: n, gpu_mhz: n, vram_mhz: n, gpu_load: n, gpu_temp: 62.0, gpu_fan: 45.0 },
             health: vec![], info: Info::default(), machine: Machine::new("", &devices), devices, spots: None, io: Default::default(),
-            fans: [FanSet::new(CPU, 2), FanSet::new(VGA, 5)], tab: VGA, busy: false, yaw: 0.0, pitch: 0.0, spin: 0.0, disc: false, zoom: 1.0, lid: 0.0, rotor: 0.0, blur: 0.0,
+            fans: [FanSet::new(CPU, 2), FanSet::new(VGA, 5), FanSet::new(LAPTOP, 0)], tab: VGA, busy: false, yaw: 0.0, pitch: 0.0, spin: 0.0, disc: false, zoom: 1.0, lid: 0.0, rotor: 0.0, blur: 0.0,
             plugged: [0.0; DEVS], looks: [Look::default(); COUNT], shown: 0, hot: None, editing: false, knob: None,
         }
     }
@@ -1015,6 +1041,18 @@ mod tests {
         assert!(state(Some(Gpu::Bad)).explain().1.contains("không làm theo"));
         assert!(state(None).explain().1.contains("Bật chỉnh quạt"));
         assert!(state(Some(Gpu::None)).explain().1.contains("không cho app đổi quạt"));
+    }
+    #[test]
+    fn laptop_shows_only_its_own_modes() {
+        for (lap, on) in [(Lap::None, false), (Lap::Own, true), (Lap::On, true), (Lap::Hot, true), (Lap::Bad, true)] {
+            let mut s = state(Some(Gpu::None));
+            (s.machine.laptop, s.tab) = (true, CPU);
+            if let Some(t) = &mut s.status { t.lap = lap }
+            assert_eq!((MODE..EDIT).map(|i| s.has_control(i)).collect::<Vec<_>>(), [true, true, true, false, false, false]);
+            assert!((MODE..EDIT).all(|i| s.enabled(i) == on) && !s.has_control(EDIT) && s.chosen() == 0, "{lap:?}");
+            s.tab = VGA;
+            assert!((MODE..EDIT).all(|i| s.has_control(i)));
+        }
     }
     #[test]
     fn each_tab_shows_its_own_curve() {

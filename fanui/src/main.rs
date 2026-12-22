@@ -4,7 +4,7 @@
 //! Cách dùng: fanui [<fand.exe> <file log>]. Không ghi gì thì dùng fand.exe nằm cạnh fanui.exe
 //! và thư mục %LOCALAPPDATA%\CpuFanControl3D.
 #![windows_subsystem = "windows"]
-use fanui::fans::{FanSet, CPU, KINDS, VGA};
+use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, VGA};
 use fanui::layout::Machine;
 use fanui::model::{BG, DEVS};
 use fanui::raster::P;
@@ -282,7 +282,8 @@ unsafe fn alert(h: HWND, s: &str) { MessageBoxW(h, wide(s).as_ptr(), wide("Chỉ
 /// Bật hoặc dừng app chạy ngầm (cần quyền admin).
 unsafe fn toggle_power(h: HWND) {
     let on = with(|a| a.s.status.is_some()).unwrap_or(false);
-    if !on && !fancore::hw::pawnio_dll().exists() {
+    // Laptop MSI có đường đọc và chỉnh quạt riêng, không cần PawnIO.
+    if !on && !fancore::hw::pawnio_dll().exists() && !fancore::msi::msi_laptop() {
         return alert(h, "Máy này chưa cài PawnIO, driver để đọc cảm biến và chỉnh quạt.\n\nHãy tải bản cài ở pawnio.eu, cài xong rồi bấm bật lại.");
     }
     let Some((button, exe, args)) = with(|a| {
@@ -331,6 +332,7 @@ unsafe fn switch_tab(h: HWND, tab: usize) {
     let names = with(|a| {
         if a.s.tab == tab { return None }
         (a.s.tab, a.s.editing, a.s.knob) = (tab, false, None);
+        let tab = a.s.which();
         Some(std::array::from_fn::<_, 6, _>(|i| (a.buttons[MODE + i], mode_label(tab, i))))
     }).flatten();
     for (b, s) in names.into_iter().flatten() { SetWindowTextW(b, wide(&s).as_ptr()); }
@@ -340,8 +342,15 @@ unsafe fn switch_tab(h: HWND, tab: usize) {
 /// Tên nút chế độ cho trình đọc màn hình.
 fn mode_label(tab: usize, i: usize) -> String { format!("Chế độ quạt {}: {}", KINDS[tab].name, KINDS[tab].modes[i].1) }
 unsafe fn choose_mode(h: HWND, i: usize) {
+    // Lần đầu đổi chế độ của laptop thì hỏi chủ máy.
+    let ask = with(|a| (a.s.which() == LAPTOP && i > 0 && a.s.enabled(MODE + i)).then(|| format!("{}.lok", a.log))).flatten();
+    if let Some(ok) = ask.filter(|p| !std::path::Path::new(p).exists()) {
+        let text = "Chỉnh quạt laptop MSI là tính năng thử nghiệm, chưa được thử trên nhiều máy.\n\nApp chỉ đổi giữa các chế độ có sẵn của MSI và trả lại như cũ khi dừng. Hãy đóng MSI Center trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?";
+        if MessageBoxW(h, wide(text).as_ptr(), wide("Chỉnh quạt laptop").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES { return }
+        let _ = std::fs::write(&ok, "1");
+    }
     let r = with(|a| {
-        let tab = a.s.tab;
+        let tab = a.s.which();
         if !a.s.enabled(MODE + i) { return true }
         let ok = a.s.fans[tab].choose(tab, &a.log, i);
         // Vừa chọn Tùy chỉnh thì mở luôn bảng sửa đường quạt.
@@ -625,15 +634,16 @@ fn main() {
         let (devices, info) = (devices::read(), system::info());
         let machine = Machine::new(&info.board, &devices);
         let want = std::array::from_fn(|i| machine.rows.get(i).is_some_and(|r| r.filled));
-        let fans = [CPU, VGA].map(|i| FanSet::load(i, &log, status.as_ref()));
+        let fans = [CPU, VGA, LAPTOP].map(|i| FanSet::load(i, &log, status.as_ref()));
         let mut names: Vec<String> = if machine.laptop { fanui::laptop::ANGLES.iter().map(|a| a.0).chain(LIDS.map(|l| l.0)).map(String::from).collect() }
             else { ANGLES.iter().map(|a| a.0).chain(["Hiện nhiệt độ trên main", "Hiện tên các cổng trên main"]).map(String::from).collect() };
         names.extend((0..DEVS).map(|i| machine.rows.get(i).map_or(String::new(), |r| format!("{}: cắm hoặc rút trên hình", r.name))));
         names.push("Bật hoặc dừng chỉnh quạt".into());
-        names.extend((0..6).map(|i| mode_label(CPU, i)));
+        let first = if machine.laptop { LAPTOP } else { CPU };
+        names.extend((0..6).map(|i| mode_label(first, i)));
         names.extend(["Mở hoặc đóng bảng sửa đường quạt", "Đưa đường quạt về mặc định", "Chọn quạt CPU"].map(String::from));
         names.extend((1..=5).map(|i| format!("Điểm {i} của đường quạt")));
-        names.extend(KINDS.iter().map(|k| format!("Quạt {}", k.name)));
+        names.extend([first, VGA].map(|i| format!("Quạt {}", KINDS[i].name)));
         let buttons = std::array::from_fn(|i| CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(&names[i]).as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32, 0, 0, 10, 10, h, (BUTTON0 + i) as _, inst, null()));
         for (i, b) in buttons[POINT..TAB].iter().enumerate() { SetWindowSubclass(*b, Some(knob_proc), i, 0); }
         // Phím Tab đi từ nút bật/dừng sang hai thẻ rồi mới tới các nút chế độ.

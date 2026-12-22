@@ -4,6 +4,8 @@ pub mod cpu;
 pub mod gpu;
 pub mod gpufan;
 pub mod hw;
+pub mod msi;
+mod msiwmi;
 pub mod pilot;
 pub mod smbus;
 pub mod superio;

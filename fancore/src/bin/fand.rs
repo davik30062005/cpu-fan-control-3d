@@ -5,10 +5,11 @@
 //! và quạt ở cổng đó qua được bước thử.
 //! Tiến trình chính canh tiến trình con `worker`. Con chết hoặc treo thì trả quạt về BIOS.
 //! Quạt VGA mặc định do driver tự chỉnh; chỉ khi người dùng chọn chế độ khác (file `<log>.gmode`) app mới ghi vào card.
+//! Laptop MSI đã biết: đổi chế độ có sẵn của máy theo file `<log>.lmode`; mặc định không ghi gì.
 //! Mọi lệnh tới card chạy ở luồng riêng, để driver VGA chậm hay treo không làm trễ quạt CPU.
 #![windows_subsystem = "windows"]
 use fancore::pilot::{chosen, tested, Floor, Trial, Verdict};
-use fancore::{custom_default, gpu::{FanControl, Gpu}, gpufan::{GpuFan, Marker, Report}, hw::{program_files, Cpu}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
+use fancore::{custom_default, gpu::{FanControl, Gpu}, gpufan::{GpuFan, Marker, Report}, hw::{program_files, Cpu}, msi::{self, msi_laptop, Laptop, LaptopFan, Memory, Setting}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -224,6 +225,88 @@ fn give_back_gpu(log: Log, who: &'static str) -> Option<Receiver<bool>> {
     Some(rx)
 }
 
+/// File nhớ trạng thái gốc của laptop, cùng thư mục chỉ admin ghi được với bios.txt.
+struct LaptopMemory(PathBuf);
+impl LaptopMemory {
+    fn new() -> Self { Self(program_files().join("CPU Fan Control 3D").join("laptop.txt")) }
+}
+impl Memory for LaptopMemory {
+    fn load(&self) -> Option<Setting> { self.0.exists().then(|| Setting::parse(&read_small(&self.0.to_string_lossy()))) }
+    fn save(&self, s: Option<Setting>) -> bool {
+        let Some(s) = s else { return std::fs::remove_file(&self.0).is_ok() || !self.0.exists() };
+        let _ = self.0.parent().map(std::fs::create_dir_all);
+        std::fs::File::create(&self.0).and_then(|mut f| f.write_all(s.text().as_bytes()).and_then(|_| f.sync_all())).is_ok()
+    }
+}
+#[derive(Clone, Copy)]
+struct LaptopSeen { beat: u64, rpm: f32, report: msi::Report }
+struct LaptopThread { seen: Arc<Mutex<LaptopSeen>>, stop: Sender<()>, done: Receiver<bool> }
+
+/// Đọc và chỉnh quạt laptop MSI mỗi 2 giây ở luồng riêng. Máy khác thì không làm gì.
+fn watch_laptop(log: Log) -> Option<LaptopThread> {
+    if !msi_laptop() { return None }
+    let seen = Arc::new(Mutex::new(LaptopSeen { beat: 0, rpm: f32::NAN, report: msi::Report { mode: "may", state: "none", temp: f32::NAN } }));
+    let out = seen.clone();
+    let (stop, stopped) = channel::<()>();
+    let (finished, done) = channel();
+    let (ready, first) = channel();
+    std::thread::spawn(move || {
+        let mode_file = format!("{}.lmode", log.0);
+        let memory = LaptopMemory::new();
+        let mut fan = LaptopFan::new(&memory);
+        if fan.holding() { log.line("worker: lần trước chưa trả quạt laptop, trả ngay") }
+        let (mut laptop, mut forever, mut beat, mut lost) = (None, false, 0u64, 0u32);
+        let mut last = Instant::now();
+        loop {
+            // Dịch vụ WMI có thể chưa sẵn sàng lúc mới mở máy: thử lại mỗi 30 giây.
+            if laptop.is_none() && !forever && beat % 15 == 0 {
+                match Laptop::open() {
+                    Ok(l) => { log.line(&format!("worker: laptop MSI, firmware {}", l.firmware)); (laptop, lost) = (Some(l), 0) }
+                    Err(e) => { forever = e.forever; log.line(&format!("worker: chưa chỉnh được quạt laptop: {}", e.why)) }
+                }
+            }
+            let now = Instant::now();
+            let dt = (now - last).as_secs_f32();
+            last = now;
+            let saved = std::fs::metadata(&mode_file).and_then(|m| m.modified()).ok();
+            let report = fan.step(dt, laptop.as_ref().map(|l| l as &dyn msi::Ec), &read_small(&mode_file), saved, &memory);
+            for n in fan.notes() { log.line(&format!("worker: {n}")) }
+            let rpm = laptop.as_ref().map_or(f32::NAN, |l| l.rpm());
+            beat += 1;
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = LaptopSeen { beat, rpm, report };
+            // Mất cả nhiệt độ lẫn tốc độ quạt một lúc lâu: mở lại.
+            lost = if report.temp.is_nan() && rpm.is_nan() { lost + 1 } else { 0 };
+            if lost >= 15 { laptop = None }
+            let _ = ready.send(());
+            if stopped.recv_timeout(Duration::from_secs(2)) != Err(RecvTimeoutError::Timeout) { break }
+        }
+        let clean = fan.stop(laptop.as_ref().map(|l| l as &dyn msi::Ec), &memory, || std::thread::sleep(Duration::from_millis(150)));
+        for n in fan.notes() { log.line(&format!("worker: {n}")) }
+        let _ = finished.send(clean);
+    });
+    let _ = first.recv_timeout(Duration::from_secs(3));
+    Some(LaptopThread { seen, stop, done })
+}
+/// Trả quạt laptop nếu worker chưa trả được. Không chờ quá 8 giây.
+fn give_back_laptop(log: Log) {
+    if LaptopMemory::new().load().is_none() { return }
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let memory = LaptopMemory::new();
+        let mut fan = LaptopFan::new(&memory);
+        let clean = (0..6).any(|_| {
+            let laptop = Laptop::open().ok();
+            let done = fan.stop(laptop.as_ref().map(|l| l as &dyn msi::Ec), &memory, || std::thread::sleep(Duration::from_millis(150)));
+            if !done { std::thread::sleep(Duration::from_millis(500)) }
+            done
+        });
+        for n in fan.notes() { log.line(&format!("canh: {n}")) }
+        if !clean { log.line("canh: CHƯA trả được quạt laptop, hãy khởi động lại máy") }
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(Duration::from_secs(8));
+}
+
 /// Quạt đã về tay BIOS, worker sắp thoát.
 static HANDED: AtomicBool = AtomicBool::new(false);
 /// Windows tắt mọi chương trình khi người dùng đăng xuất hoặc tắt máy, chỉ báo trước cho chương trình có cửa sổ.
@@ -297,9 +380,13 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
     let stop = stop_event();
     std::thread::spawn(watch_session);
     let cpu = match Cpu::open() {
-        Ok(c) => c,
+        Ok(c) => Some(c),
+        // Laptop MSI có đường đọc riêng, không cần PawnIO.
+        Err(e) if msi_laptop() => { log.line(&format!("worker: không đọc được cảm biến CPU, dùng số của laptop: {e}")); None }
         Err(e) => { log.line(&format!("lỗi: {e}")); return 2 }
     };
+    let laptop = watch_laptop(Log(log.0.clone()));
+    let (mut lap_beat, mut lap_stale) = (0u64, 0u32);
     let board = open_board().map_err(|e| log.line(&format!("worker: không có chip quạt dùng được: {e}"))).ok();
     let gpu = watch_gpu(Log(log.0.clone()));
     let (mut gpu_beat, mut gpu_stale) = (0u64, 0u32);
@@ -318,7 +405,7 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
     let mut drawn = None;
     let mut clean = true;
     let mut out = std::io::stdout();
-    log.line("giây,CPU °C,đặt %,đọc lại %,trạng thái,VGA °C,quạt VGA %,hệ thống °C,VRM °C,chipset °C,quạt chipset RPM,+12V,+5V,+3.3V,VCore,PUMP_FAN1 RPM,SYS_FAN1 RPM,chế độ,đế CPU °C,PCIe °C,CCD °C,RAM °C,các cổng quạt,cổng CPU,mức thấp nhất,chip,việc,chế độ VGA,quạt VGA đặt %,mức thấp nhất VGA,quạt VGA");
+    log.line("giây,CPU °C,đặt %,đọc lại %,trạng thái,VGA °C,quạt VGA %,hệ thống °C,VRM °C,chipset °C,quạt chipset RPM,+12V,+5V,+3.3V,VCore,PUMP_FAN1 RPM,SYS_FAN1 RPM,chế độ,đế CPU °C,PCIe °C,CCD °C,RAM °C,các cổng quạt,cổng CPU,mức thấp nhất,chip,việc,chế độ VGA,quạt VGA đặt %,mức thấp nhất VGA,quạt VGA,chế độ laptop,quạt laptop");
     let mut tick = 0u64;
     let ok = loop {
         if secs > 0 && start.elapsed().as_secs() >= secs { break true }
@@ -334,7 +421,15 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
             if let Some(i) = old.filter(|i| phase.channel() != Some(*i)) { clean &= hand_back(b, i, log, "worker") }
             if old != phase.channel() { (written, bad) = (None, 0); b.set_floor(MIN_DUTY) }
         }
-        let temp = cpu.temperature().ok();
+        let mut lap = laptop.as_ref().map(|l| *l.seen.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(l) = &mut lap {
+            lap_stale = if l.beat == lap_beat { lap_stale + 1 } else { 0 };
+            lap_beat = l.beat;
+            // Máy không trả lời: số cũ không còn đúng.
+            if lap_stale > 10 { (l.rpm, l.report.temp, l.report.state) = (f32::NAN, f32::NAN, "bad") }
+            if lap_stale == 11 { log.line("worker: laptop không trả lời") }
+        }
+        let temp = cpu.as_ref().and_then(|c| c.temperature().ok()).or(lap.map(|l| l.report.temp).filter(|t| t.is_finite()));
         let now = Instant::now();
         let dt = (now - last).as_secs_f32();
         last = now;
@@ -415,16 +510,16 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
             let t = b.and_then(|b| b.temperatures().ok());
             let [sys, vrm, pch, socket, pcie] = t.map_or([NAN; 5], |t| [t.system, t.vrm, t.chipset, t.socket, t.pcie]);
             let [v12, v5, v33, vcore] = b.and_then(|b| b.voltages().ok()).unwrap_or([NAN; 4]);
-            let ccd = cpu.ccd().unwrap_or(NAN);
+            let ccd = cpu.as_ref().and_then(|c| c.ccd()).unwrap_or(NAN);
             let ram = ram.lock().map_or(String::new(), |r| r.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join(";"));
             let fans: Vec<(String, Option<fancore::superio::Fan>, bool)> = b.map_or(vec![], |b| (0..b.channels()).map(|i| (b.name(i), b.fan(i).ok(), b.writable(i))).collect());
             let speed = |name: &str| fans.iter().find(|f| f.0 == name).and_then(|f| f.1?.rpm).unwrap_or(NAN);
             let (rpm, pump, sysfan) = (speed("Quạt chipset"), speed("PUMP_FAN"), speed("SYS_FAN"));
-            let list = fans.iter().map(|(n, f, w)| format!("{}|{:.0}|{:.0}|{}", n.replace([',', ';', '|'], " "), f.and_then(|f| f.rpm).unwrap_or(NAN), f.map_or(NAN, |f| f.duty), *w as u8)).collect::<Vec<_>>().join(";");
+            let list = fans.iter().map(|(n, f, w)| format!("{}|{:.0}|{:.0}|{}", n.replace([',', ';', '|'], " "), f.and_then(|f| f.rpm).unwrap_or(NAN), f.map_or(NAN, |f| f.duty), *w as u8)).chain(lap.filter(|l| l.rpm.is_finite()).map(|l| format!("Quạt laptop|{:.0}|NaN|0", l.rpm))).collect::<Vec<_>>().join(";");
             let duty = fan.and_then(|f| f.ok()).map_or(NAN, |f| f.duty);
             let mode = match &phase { Phase::On(..) | Phase::Test(..) => format!("{:?}", ctl.mode()), _ => "Watch".into() };
-            log.line(&format!("{},{:.1},{want:.0},{duty:.0},{mode},{gt:.0},{gf:.0},{sys:.1},{vrm:.1},{pch:.1},{rpm:.0},{v12:.2},{v5:.2},{v33:.2},{vcore:.3},{pump:.0},{sysfan:.0},{name},{socket:.1},{pcie:.1},{ccd:.1},{ram},{list},{},{floor:.0},{},{},{},{:.0},{:.0},{}",
-                start.elapsed().as_secs(), temp.unwrap_or(NAN), phase.channel().map_or("-".into(), |i| i.to_string()), b.map_or("", |b| b.chip()), phase.code(), g.mode, g.asked, g.floor, g.state));
+            log.line(&format!("{},{:.1},{want:.0},{duty:.0},{mode},{gt:.0},{gf:.0},{sys:.1},{vrm:.1},{pch:.1},{rpm:.0},{v12:.2},{v5:.2},{v33:.2},{vcore:.3},{pump:.0},{sysfan:.0},{name},{socket:.1},{pcie:.1},{ccd:.1},{ram},{list},{},{floor:.0},{},{},{},{:.0},{:.0},{},{},{}",
+                start.elapsed().as_secs(), temp.unwrap_or(NAN), phase.channel().map_or("-".into(), |i| i.to_string()), b.map_or("", |b| b.chip()), phase.code(), g.mode, g.asked, g.floor, g.state, lap.map_or("", |l| l.report.mode), lap.map_or("", |l| l.report.state)));
         }
         tick += 1;
         // Nhịp báo còn sống. Ghi lỗi nghĩa là tiến trình canh đã chết: dừng luôn cho an toàn.
@@ -441,11 +536,15 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
     // Bảo luồng VGA trả quạt ngay, trả quạt CPU trong lúc đó, rồi mới chờ (Windows chỉ cho vài giây khi tắt máy).
     let GpuThread { stop: gpu_stop, done: gpu_done, .. } = gpu;
     drop(gpu_stop);
+    let lap_done = laptop.map(|LaptopThread { stop, done, .. }| { drop(stop); done });
     let asked = Instant::now();
     if let (Some(b), Some(i)) = (&board, phase.channel()) { clean &= hand_back(b, i, log, "worker") }
     // Không trả được thì file đánh dấu còn đó, tiến trình canh sẽ làm tiếp.
     if gpu_done.recv_timeout(Duration::from_secs(3).saturating_sub(asked.elapsed())) != Ok(true) && GpuMarker::new().exists() {
         log.line("worker: chưa trả được quạt VGA");
+    }
+    if let Some(d) = lap_done {
+        if d.recv_timeout(Duration::from_millis(3800).saturating_sub(asked.elapsed())) != Ok(true) { log.line("worker: chưa trả được quạt laptop") }
     }
     HANDED.store(true, SeqCst);
     if clean && ok { 0 } else { 1 }
@@ -493,6 +592,7 @@ fn supervise(log: &Log, args: &[String]) -> i32 {
     }).unwrap_or_else(|| Err(std::io::ErrorKind::TimedOut.into()));
     // Quạt CPU luôn được lo trước; sau đó mới tới quạt VGA, có giới hạn thời gian.
     let gpu_back = || {
+        give_back_laptop(Log(log.0.clone()));
         if let Some(rx) = give_back_gpu(Log(log.0.clone()), "canh") { let _ = rx.recv_timeout(Duration::from_secs(8)); }
     };
     if matches!(&status, Ok(s) if s.success()) {

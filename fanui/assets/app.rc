@@ -2,8 +2,8 @@
 1 ICON "app.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,3,0,0
-PRODUCTVERSION 0,3,0,0
+FILEVERSION 0,5,0,0
+PRODUCTVERSION 0,5,0,0
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0x0
 FILEOS 0x40004
@@ -15,10 +15,10 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "FileDescription", "CPU Fan Control 3D"
-      VALUE "FileVersion", "0.3.0.0"
+      VALUE "FileVersion", "0.5.0.0"
       VALUE "OriginalFilename", "fanui.exe"
       VALUE "ProductName", "CPU Fan Control 3D"
-      VALUE "ProductVersion", "0.3.0.0"
+      VALUE "ProductVersion", "0.5.0.0"
     END
   END
   BLOCK "VarFileInfo"

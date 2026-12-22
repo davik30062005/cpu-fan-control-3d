@@ -62,6 +62,28 @@ Nút này mở danh sách các cổng quạt mà chương trình chỉnh đượ
 - **Riêng main đã thử,** chương trình dùng ngay cổng CPU_FAN, không hỏi và không chạy thử. Nếu bạn dùng main này mà cắm bơm vào CPU_FAN, hãy bấm "Chọn quạt CPU" rồi chọn "Không chỉnh, để BIOS lo".
 - Kết quả thử được lưu cùng các file khác của chương trình (xem "Các file được lưu ở đâu").
 
+## Quạt laptop MSI (thử nghiệm)
+
+**Tình trạng: chưa từng chạy trên laptop thật, mới thử bằng phần cứng giả lập.** Có từ bản 0.5.0.
+
+Trên laptop MSI được hỗ trợ, thẻ đầu tiên là "Quạt laptop". Chương trình chỉ đổi giữa các chế độ có sẵn trong máy, không đặt được % và không vẽ được đường quạt.
+
+| Chế độ | Tác dụng |
+|---|---|
+| Theo máy (mặc định) | Máy tự chỉnh quạt. Chương trình không ghi gì. |
+| Êm | Chế độ êm của MSI. Máy có thể ấm hơn và chậm hơn. |
+| Tối đa | Cooler Boost: quạt chạy hết cỡ, rất ồn. |
+
+- **Máy nào dùng được:** chỉ laptop MSI có tên firmware bắt đầu bằng `14P1IMS1.1` (Cyborg 14) hoặc `14P1IWS1.1` (Creator M14). Trên laptop khác, chương trình không đổi quạt laptop.
+- **Máy phải từng cài MSI Center,** vì chương trình dùng giao diện do MSI Center thêm vào Windows. Hãy đóng MSI Center khi dùng, vì cả hai cùng đổi một cài đặt. Quạt laptop không cần PawnIO.
+- **Chương trình hỏi bạn một lần** trước khi đổi lần đầu.
+- **Đang êm mà nóng:** CPU từ 90 °C trở lên khoảng 4 giây, hoặc không đọc được nhiệt độ, thì máy về tự động cho tới khi nguội.
+- **Trả lại như cũ:** chương trình lưu chế độ ban đầu vào `laptop.txt` trong `C:\Program Files\CPU Fan Control 3D` trước khi đổi. Nó trả lại khi bạn chọn "Theo máy", khi dừng chỉnh quạt, và khi tiến trình con bị lỗi hoặc treo.
+- **Máy không làm theo, hoặc phần mềm khác cứ đổi lại:** sau ba lần thử, chương trình thôi và trả lại chế độ ban đầu.
+- **Thấy có gì lạ:** bấm "Dừng chỉnh quạt" rồi khởi động lại máy.
+
+Hãy báo kết quả, tốt hay xấu, trong mục Issues, kèm các dòng cuối của `quat.log`.
+
 ## Quy tắc an toàn
 
 Các quy tắc này được viết sẵn trong chương trình. Chúng không thay thế việc bạn tự kiểm tra.
@@ -91,7 +113,8 @@ Các dòng được ghi là đã thử được kiểm tra trên máy thật. C�
 | Main khác | Chưa thử |
 | Nhiệt độ RAM DDR5 | Đã thử (đọc số), trên cùng máy |
 | Nhiệt độ RAM DDR4 | Chưa thử |
-| Laptop | Chưa thử. Đa số laptop không cho chương trình đọc hay đổi quạt của chúng. |
+| Quạt laptop MSI Cyborg 14 và Creator M14 | Thử nghiệm. Chưa thử trên laptop thật |
+| Laptop khác | Chưa thử. Không chỉnh được quạt |
 | Windows 10 | Chưa thử |
 
 Lỗi, treo và dừng: mỗi trường hợp (chương trình bị lỗi, bị treo, hoặc bạn bấm dừng) đã được thử trên máy thật, và lần nào quạt cũng được trả về BIOS. **Chưa thử**: máy ngủ rồi thức dậy, và việc đăng xuất Windows thật.
@@ -101,7 +124,7 @@ Nếu máy của bạn nằm trong nhóm "chưa thử", chương trình có th�
 ## Những việc chương trình không làm được
 
 - Quạt card đồ họa (từ bản 0.4.0): mở thẻ "Quạt VGA" để chọn chế độ. Mặc định là "Theo card": driver tự chỉnh, chương trình không đụng vào. Ở chế độ khác, quạt không chạy dưới 40% và chạy 100% khi card từ 85 °C. Card không làm theo thì chương trình trả quạt cho driver. Mới thử thật trên AMD Radeon RX 580. Card AMD RX 5000 trở lên, NVIDIA và Intel hiện chỉ xem được, chưa chỉnh được.
-- Đa số laptop không cho chương trình đọc hay đổi quạt của chúng. Laptop chưa được thử.
+- Không chỉnh được quạt laptop, trừ các chế độ thử nghiệm cho hai dòng máy MSI. Xem mục "Quạt laptop MSI (thử nghiệm)".
 - Không báo được cổng USB, vì Windows không cho biết thiết bị USB cắm ở lỗ nào.
 - Chương trình chỉ chỉnh một cổng: cổng dùng làm quạt CPU. Các cổng khác chỉ được hiện tốc độ, nếu chip có báo.
 
