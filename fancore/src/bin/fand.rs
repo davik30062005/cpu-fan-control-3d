@@ -1,0 +1,412 @@
+//! App chỉnh quạt CPU chạy ngầm (cần quyền admin).
+//!   fand run <file log> [số giây]   chạy; không ghi số giây thì chạy mãi
+//!   fand stop                       dừng và trả quạt về BIOS
+//! Main nào không biết trước quạt CPU cắm ở đâu thì chỉ đọc, cho tới khi người dùng chọn cổng (file `<log>.fan`)
+//! và quạt ở cổng đó qua được bước thử.
+//! Tiến trình chính canh tiến trình con `worker`. Con chết hoặc treo thì trả quạt về BIOS.
+#![windows_subsystem = "windows"]
+use fancore::pilot::{chosen, tested, Floor, Trial, Verdict};
+use fancore::{custom_default, gpu::Gpu, hw::{program_files, Cpu}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
+use std::ffi::c_void;
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::process::{exit, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+type Handle = *mut c_void;
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateEventW(a: *const c_void, manual: i32, initial: i32, name: *const u16) -> Handle;
+    fn SetEvent(h: Handle) -> i32;
+    fn ResetEvent(h: Handle) -> i32;
+    fn CreateMutexW(a: *const c_void, owner: i32, name: *const u16) -> Handle;
+    fn GetLastError() -> u32;
+    fn GetModuleHandleW(name: *const u16) -> Handle;
+    fn SetProcessMitigationPolicy(policy: i32, data: *const c_void, len: usize) -> i32;
+    fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+    fn GetCurrentProcess() -> Handle;
+    fn GetProcessTimes(h: Handle, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
+}
+#[repr(C)]
+struct WndClass { style: u32, proc: unsafe extern "system" fn(Handle, u32, usize, isize) -> isize, extra: [i32; 2], inst: Handle, icon: Handle, cursor: Handle, back: Handle, menu: *const u16, name: *const u16 }
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterClassW(c: *const WndClass) -> u16;
+    fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Handle, menu: Handle, inst: Handle, arg: *mut c_void) -> Handle;
+    fn GetMessageW(m: *mut c_void, h: Handle, min: u32, max: u32) -> i32;
+    fn DispatchMessageW(m: *const c_void) -> isize;
+    fn DefWindowProcW(h: Handle, m: u32, w: usize, l: isize) -> isize;
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn stop_event() -> Handle {
+    unsafe { CreateEventW(std::ptr::null(), 1, 0, wide("Global\\FanCoreStop").as_ptr()) }
+}
+
+const MAX_LOG: u64 = 2_000_000;
+struct Log(String);
+impl Log {
+    /// File ghi cổng quạt CPU mà người dùng chọn, và lúc nó được ghi.
+    fn pick(&self) -> String { format!("{}.fan", self.0) }
+    fn picked_at(&self) -> Option<SystemTime> { std::fs::metadata(self.pick()).and_then(|m| m.modified()).ok() }
+    fn line(&self, s: &str) {
+        if std::fs::metadata(&self.0).is_ok_and(|m| m.len() > MAX_LOG) {
+            let _ = std::fs::rename(&self.0, format!("{}.old", self.0));
+        }
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.0) {
+            let _ = writeln!(f, "{t},{s}");
+        }
+    }
+}
+
+/// Đọc một file nhỏ do giao diện ghi. Không có hoặc không đọc được thì là chuỗi rỗng.
+fn read_small(path: &str) -> String {
+    let mut s = String::new();
+    let _ = std::fs::File::open(path).and_then(|f| f.take(200).read_to_string(&mut s));
+    s
+}
+
+/// Mở chip quạt và nhớ trạng thái gốc của các cổng vào file trong thư mục chỉ admin ghi được,
+/// để lần chạy sau vẫn trả được quạt về BIOS nếu lần này bị tắt ngang.
+fn open_board() -> Result<Board, String> {
+    let b = Board::open(None)?;
+    if !(0..b.channels()).any(|i| b.writable(i)) { return Ok(b) }
+    let dir = program_files().join("CPU Fan Control 3D");
+    if std::fs::create_dir_all(&dir).is_err() { return Ok(b) }
+    drop(b);
+    Board::open(Some(&dir.join("bios.txt")))
+}
+
+/// Trả quạt ở cổng `i` về BIOS và kiểm tra. Không được thì giữ 100%.
+fn hand_back(b: &Board, i: usize, log: &Log, who: &str) -> bool {
+    for _ in 0..5 {
+        let r = b.release(i).and_then(|_| b.fan(i));
+        match r {
+            // Cổng mà từ đầu BIOS đã giữ ở một mức cố định thì về đúng mức đó là được, miễn không quá chậm.
+            Ok(f) if !f.manual || !b.original_is_auto(i) && f.duty >= MIN_DUTY => {
+                log.line(&format!("{who}: đã trả quạt về BIOS ({:.0}%)", f.duty));
+                return true;
+            }
+            other => log.line(&format!("{who}: trả quyền chưa được: {other:?}")),
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let r = b.set_manual(i, 100.0);
+    log.line(&format!("{who}: KHÔNG trả được quyền, đặt 100%: {r:?}"));
+    false
+}
+
+/// Đọc nhiệt độ RAM mỗi 5 giây ở luồng riêng, để bus chậm không làm trễ việc chỉnh quạt.
+fn watch_ram() -> Arc<Mutex<Vec<f32>>> {
+    let shared = Arc::new(Mutex::new(vec![]));
+    let out = shared.clone();
+    std::thread::spawn(move || {
+        let wait = || std::thread::sleep(Duration::from_secs(5));
+        let Some(ram) = (0..4).find_map(|_| Ram::open().ok().or_else(|| { wait(); None })) else { return };
+        let mut failed = 0;
+        while failed < 12 {
+            let t = ram.temperatures();
+            failed = if t.iter().all(|t| t.1.is_none()) { failed + 1 } else { 0 };
+            if let Ok(mut o) = out.lock() { *o = t.iter().map(|t| t.1.unwrap_or(f32::NAN)).collect() }
+            wait();
+        }
+    });
+    shared
+}
+
+/// Quạt đã về tay BIOS, worker sắp thoát.
+static HANDED: AtomicBool = AtomicBool::new(false);
+/// Windows tắt mọi chương trình khi người dùng đăng xuất hoặc tắt máy, chỉ báo trước cho chương trình có cửa sổ.
+/// Cửa sổ ẩn này nhận lời báo đó, dừng worker và giữ chân Windows tới khi quạt về BIOS (Windows cho tối đa 5 giây).
+fn watch_session() {
+    unsafe extern "system" fn proc(h: Handle, m: u32, w: usize, l: isize) -> isize {
+        const WM_QUERYENDSESSION: u32 = 0x11;
+        const WM_ENDSESSION: u32 = 0x16;
+        match m {
+            WM_QUERYENDSESSION => 1,
+            WM_ENDSESSION => {
+                if w != 0 {
+                    SetEvent(stop_event());
+                    let from = Instant::now();
+                    while !HANDED.load(SeqCst) && from.elapsed() < Duration::from_millis(4500) { std::thread::sleep(Duration::from_millis(20)) }
+                }
+                0
+            }
+            _ => DefWindowProcW(h, m, w, l),
+        }
+    }
+    unsafe {
+        let class = wide("FanCoreSession");
+        let null = std::ptr::null_mut();
+        let wc = WndClass { style: 0, proc, extra: [0; 2], inst: GetModuleHandleW(std::ptr::null()), icon: null, cursor: null, back: null, menu: std::ptr::null(), name: class.as_ptr() };
+        RegisterClassW(&wc);
+        if CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, null, null, wc.inst, null).is_null() { return }
+        let mut msg = [0usize; 8];
+        while GetMessageW(msg.as_mut_ptr().cast(), null, 0, 0) > 0 { DispatchMessageW(msg.as_ptr().cast()); }
+    }
+}
+
+/// Đang làm gì với quạt CPU.
+enum Phase {
+    /// Đang chỉnh cổng này.
+    On(usize, Floor),
+    /// Đang thử cổng này.
+    Test(usize, Trial),
+    /// Chưa biết cổng nào.
+    Pick,
+    /// Cổng này đã thử nhưng quạt không nghe lời; kèm lúc người dùng chọn nó, để chọn lại thì thử lại.
+    Bad(usize, Option<SystemTime>),
+    /// Chip chỉ đọc được, hoặc không có.
+    ReadOnly,
+}
+impl Phase {
+    fn channel(&self) -> Option<usize> { match self { Phase::On(i, _) | Phase::Test(i, _) => Some(*i), _ => None } }
+    fn code(&self) -> &'static str { match self { Phase::On(..) => "on", Phase::Test(..) => "test", Phase::Pick => "pick", Phase::Bad(..) => "bad", Phase::ReadOnly => "none" } }
+}
+/// Việc cần làm với cổng người dùng đã chọn. `before` là việc đang làm.
+fn decide(board: &Board, log: &Log, before: Phase) -> Phase {
+    if !(0..board.channels()).any(|i| board.writable(i)) { return Phase::ReadOnly }
+    let known = board.known_cpu_channel().filter(|i| board.writable(*i));
+    let text = read_small(&log.pick());
+    match (chosen(&text, board.chip(), board.channels()).filter(|i| board.writable(*i)), before) {
+        // Người dùng chưa chọn gì, hoặc file đang ghi dở: main biết trước cổng thì dùng cổng đó, không thì giữ việc đang làm.
+        (None, before) if text.trim().is_empty() => match (before, known) { (Phase::Pick, Some(i)) => Phase::On(i, Floor::new(MIN_DUTY)), (before, _) => before },
+        // Chữ khác, như "bios": người dùng không muốn app chỉnh.
+        (None, _) => Phase::Pick,
+        (Some(i), Phase::Bad(j, at)) if i == j && at == log.picked_at() => Phase::Bad(j, at),
+        (Some(i), before) if before.channel() == Some(i) => before,
+        (Some(i), _) if known == Some(i) => Phase::On(i, Floor::new(MIN_DUTY)),
+        (Some(i), _) => match tested(&read_small(&format!("{}.tested", log.0)), board.chip(), i) {
+            Some(floor) => Phase::On(i, Floor::new(floor)),
+            None => Phase::Test(i, Trial::default()),
+        },
+    }
+}
+
+fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
+    let stop = stop_event();
+    std::thread::spawn(watch_session);
+    let cpu = match Cpu::open() {
+        Ok(c) => c,
+        Err(e) => { log.line(&format!("lỗi: {e}")); return 2 }
+    };
+    let board = open_board().map_err(|e| log.line(&format!("worker: không có chip quạt dùng được: {e}"))).ok();
+    let mut gpu = Gpu::open().ok();
+    let mut gpu_lost = 0u32;
+    let ram = watch_ram();
+    let mut ctl = Controller::new(Config::cpu_7800x3d()).expect("cấu hình mặc định hợp lệ");
+    let start = Instant::now();
+    let mut last = start;
+    let mut phase = if board.is_some() { Phase::Pick } else { Phase::ReadOnly };
+    let mut written: Option<f32> = None;
+    let mut bad = 0u32;
+    let mode_file = format!("{}.mode", log.0);
+    let curve_file = format!("{}.curve", log.0);
+    // Chế độ, đường tùy chỉnh và mức thấp nhất đang áp dụng.
+    let mut using = ("", None, 0.0f32);
+    // Đường quạt hợp lệ gần nhất mà người dùng đã lưu.
+    let mut drawn = None;
+    let mut gpu_temp = None;
+    let mut clean = true;
+    let mut out = std::io::stdout();
+    log.line("giây,CPU °C,đặt %,đọc lại %,trạng thái,VGA °C,quạt VGA %,hệ thống °C,VRM °C,chipset °C,quạt chipset RPM,+12V,+5V,+3.3V,VCore,PUMP_FAN1 RPM,SYS_FAN1 RPM,chế độ,đế CPU °C,PCIe °C,CCD °C,RAM °C,các cổng quạt,cổng CPU,mức thấp nhất,chip,việc");
+    let mut tick = 0u64;
+    let ok = loop {
+        if secs > 0 && start.elapsed().as_secs() >= secs { break true }
+        match (fault, start.elapsed().as_secs()) {
+            ("crash", 12..) => std::process::abort(),
+            ("hang", 12..) => loop { std::thread::sleep(Duration::from_secs(1)) },
+            _ => {}
+        }
+        if let Some(b) = &board {
+            let old = phase.channel();
+            phase = decide(b, log, phase);
+            // Người dùng đổi cổng: trả cổng cũ về BIOS trước.
+            if let Some(i) = old.filter(|i| phase.channel() != Some(*i)) { clean &= hand_back(b, i, log, "worker") }
+            if old != phase.channel() { (written, bad) = (None, 0); b.set_floor(MIN_DUTY) }
+        }
+        let temp = cpu.temperature().ok();
+        let now = Instant::now();
+        let dt = (now - last).as_secs_f32();
+        last = now;
+        let fan = match (&board, phase.channel()) { (Some(b), Some(i)) => Some(b.fan(i)), _ => None };
+        let rpm = fan.as_ref().and_then(|f| f.as_ref().ok()).and_then(|f| f.rpm);
+        let (mut floor, mut force, mut next) = (MIN_DUTY, None, None);
+        match &mut phase {
+            Phase::On(_, f) => {
+                let (before, stalled) = (f.value(), f.step(dt, rpm));
+                if before != f.value() { log.line(&format!("worker: mức thấp nhất của quạt đổi từ {before:.0}% sang {:.0}%{}", f.value(), if stalled { " vì quạt bị đứng" } else { "" })) }
+                if stalled { force = Some(100.0) }
+                floor = f.value();
+            }
+            Phase::Test(i, t) => match t.step(dt, temp, rpm) {
+                Verdict::Trying(d) => force = Some(d),
+                Verdict::Good(f) => {
+                    log.line(&format!("worker: thử xong, quạt ở cổng {i} chỉnh được, mức thấp nhất {f:.0}%"));
+                    if let Some(b) = &board { let _ = std::fs::write(format!("{}.tested", log.0), format!("{}:{i}:{f:.0}", b.chip())); }
+                    (floor, next) = (f, Some(Phase::On(*i, Floor::new(f))));
+                }
+                Verdict::Bad => {
+                    log.line(&format!("worker: thử xong, quạt ở cổng {i} không đổi tốc độ theo lệnh"));
+                    next = Some(Phase::Bad(*i, log.picked_at()));
+                }
+            },
+            _ => {}
+        }
+        if let Some(n) = next {
+            if let (Some(b), Some(i), None) = (&board, phase.channel(), n.channel()) { clean &= hand_back(b, i, log, "worker"); written = None }
+            phase = n;
+        }
+        // Giao diện ghi tên chế độ và đường quạt vào hai file này. Chỉ nhận tên đã định sẵn và
+        // đường quạt trong giới hạn an toàn; file trống (đang ghi dở) hoặc hỏng thì giữ cái đang dùng.
+        let wanted = read_small(&mode_file);
+        let name = if wanted.trim().is_empty() && !using.0.is_empty() { using.0 } else { Config::profile(&wanted).0 };
+        let curve = (name == "tuychinh").then(|| {
+            drawn = parse_curve(&read_small(&curve_file)).or(drawn);
+            drawn.unwrap_or_else(|| custom_default(floor))
+        });
+        if (name, curve, floor) != using {
+            let cfg = curve.map_or_else(|| Config::fitted(name, floor).1, |c| Config::custom(&c, floor));
+            if ctl.set_config(cfg).is_ok() { using = (name, curve, floor) }
+        }
+        ctl.set_gpu(gpu_temp);
+        let mut want = ctl.step(dt, temp);
+        if let Some(d) = force { want = want.max(d).min(if d < 100.0 && ctl.mode() == fancore::Mode::Normal { d } else { 100.0 }) }
+        if let (Some(b), Some(i), Some(fan)) = (&board, phase.channel(), &fan) {
+            b.set_floor(floor);
+            // Kiểm tra mức đã ghi lần trước có còn hiệu lực không.
+            let holds = match (fan, written) {
+                (_, None) => true,
+                (Ok(f), Some(w)) => f.manual && (f.duty - w).abs() <= 3.0,
+                (Err(_), _) => false,
+            };
+            bad = if holds { 0 } else { bad + 1 };
+            if bad > 0 { log.line(&format!("worker: mức quạt không khớp lần {bad}: {fan:?}, đã đặt {written:?}")) }
+            if bad >= 3 { want = 100.0 }
+            if !holds || written.is_none_or(|w| (w - want).abs() >= 0.5) {
+                match b.set_manual(i, want) {
+                    Ok(()) => written = Some(want),
+                    Err(e) => log.line(&format!("worker: ghi lỗi: {e}")),
+                }
+            }
+        }
+        if tick % 2 == 0 {
+            const NAN: f32 = f32::NAN;
+            let (gt, gf) = gpu.as_ref().map_or((NAN, NAN), |g| (g.temperature().unwrap_or(NAN), g.fan_percent().unwrap_or(NAN)));
+            gpu_temp = Some(gt);
+            // Driver VGA vừa cập nhật hoặc máy vừa thức dậy: mở lại.
+            gpu_lost = if gt.is_nan() { gpu_lost + 1 } else { 0 };
+            if gpu_lost >= 30 { (gpu, gpu_lost) = (Gpu::open().ok(), 0) }
+            let b = board.as_ref();
+            let t = b.and_then(|b| b.temperatures().ok());
+            let [sys, vrm, pch, socket, pcie] = t.map_or([NAN; 5], |t| [t.system, t.vrm, t.chipset, t.socket, t.pcie]);
+            let [v12, v5, v33, vcore] = b.and_then(|b| b.voltages().ok()).unwrap_or([NAN; 4]);
+            let ccd = cpu.ccd().unwrap_or(NAN);
+            let ram = ram.lock().map_or(String::new(), |r| r.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join(";"));
+            let fans: Vec<(String, Option<fancore::superio::Fan>, bool)> = b.map_or(vec![], |b| (0..b.channels()).map(|i| (b.name(i), b.fan(i).ok(), b.writable(i))).collect());
+            let speed = |name: &str| fans.iter().find(|f| f.0 == name).and_then(|f| f.1?.rpm).unwrap_or(NAN);
+            let (rpm, pump, sysfan) = (speed("Quạt chipset"), speed("PUMP_FAN"), speed("SYS_FAN"));
+            let list = fans.iter().map(|(n, f, w)| format!("{}|{:.0}|{:.0}|{}", n.replace([',', ';', '|'], " "), f.and_then(|f| f.rpm).unwrap_or(NAN), f.map_or(NAN, |f| f.duty), *w as u8)).collect::<Vec<_>>().join(";");
+            let duty = fan.and_then(|f| f.ok()).map_or(NAN, |f| f.duty);
+            let mode = match &phase { Phase::On(..) | Phase::Test(..) => format!("{:?}", ctl.mode()), _ => "Watch".into() };
+            log.line(&format!("{},{:.1},{want:.0},{duty:.0},{mode},{gt:.0},{gf:.0},{sys:.1},{vrm:.1},{pch:.1},{rpm:.0},{v12:.2},{v5:.2},{v33:.2},{vcore:.3},{pump:.0},{sysfan:.0},{name},{socket:.1},{pcie:.1},{ccd:.1},{ram},{list},{},{floor:.0},{},{}",
+                start.elapsed().as_secs(), temp.unwrap_or(NAN), phase.channel().map_or("-".into(), |i| i.to_string()), b.map_or("", |b| b.chip()), phase.code()));
+        }
+        tick += 1;
+        // Nhịp báo còn sống. Ghi lỗi nghĩa là tiến trình canh đã chết: dừng luôn cho an toàn.
+        if out.write_all(b".").and_then(|_| out.flush()).is_err() {
+            log.line("worker: mất tiến trình canh, dừng");
+            break true;
+        }
+        if unsafe { WaitForSingleObject(stop, 1000) } == 0 { break true }
+    };
+    let (mut c, mut e, mut k, mut u) = (0, 0, 0, 0);
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
+    let ms = (k + u) as f64 / 1e4;
+    log.line(&format!("worker: dùng {ms:.0} ms CPU trong {} giây", start.elapsed().as_secs()));
+    if let (Some(b), Some(i)) = (&board, phase.channel()) { clean &= hand_back(b, i, log, "worker") }
+    HANDED.store(true, SeqCst);
+    if clean && ok { 0 } else { 1 }
+}
+
+fn supervise(log: &Log, args: &[String]) -> i32 {
+    let _single = unsafe {
+        let h = CreateMutexW(std::ptr::null(), 0, wide("Global\\FanCoreSingle").as_ptr());
+        if h.is_null() || GetLastError() == 183 {
+            log.line("canh: app đang chạy rồi, thoát");
+            return 3;
+        }
+        h
+    };
+    unsafe { ResetEvent(stop_event()) };
+    let board = open_board().ok();
+    let exe = std::env::current_exe().expect("đường dẫn chương trình");
+    let mut child = match Command::new(exe).arg("worker").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => { log.line(&format!("canh: không chạy được worker: {e}")); return 2 }
+    };
+    let mut pipe = child.stdout.take().expect("có pipe");
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut b = [0u8; 64];
+        while matches!(pipe.read(&mut b), Ok(n) if n > 0) {
+            if tx.send(()).is_err() { break }
+        }
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(()) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                log.line("canh: worker bị treo, tắt nó");
+                let _ = child.kill();
+                break;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let status = child.wait();
+    if matches!(&status, Ok(s) if s.success()) {
+        log.line("canh: worker thoát bình thường");
+        return 0;
+    }
+    log.line(&format!("canh: worker hỏng ({status:?}), giành lại quạt"));
+    // Lúc đầu có thể chip đang bận nên không mở được: thử lại.
+    let retry = || { std::thread::sleep(Duration::from_millis(500)); open_board().ok() };
+    let Some(b) = board.or_else(|| (0..6).find_map(|_| retry())) else { return 1 };
+    // Cổng app đang chỉnh: phải trả dù BIOS vốn giữ nó ở một mức cố định.
+    let text = read_small(&log.pick());
+    let ours = chosen(&text, b.chip(), b.channels()).or(b.known_cpu_channel().filter(|_| text.trim().is_empty()));
+    let mut fine = true;
+    // Và mọi cổng mà BIOS vốn tự chỉnh, giờ lại không phải BIOS chỉnh nữa.
+    for i in (0..b.channels()).filter(|&i| b.writable(i) && (ours == Some(i) || b.original_is_auto(i))) {
+        if ours == Some(i) || !b.fan(i).is_ok_and(|f| !f.manual) { fine &= hand_back(&b, i, log, "canh") }
+    }
+    if fine { 1 } else { 4 }
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    // Không đi theo đường nối thư mục do chương trình không có quyền admin tạo, vì file nhật ký nằm trong thư mục
+    // người dùng thường ghi được (chính sách 16, Windows cũ không có thì bỏ qua).
+    unsafe { SetProcessMitigationPolicy(16, (&1u32 as *const u32).cast(), 4) };
+    let log = Log(a.get(1).cloned().unwrap_or_else(|| "fand.log".into()));
+    let code = match a.first().map(String::as_str) {
+        Some("run") if a.len() >= 2 => {
+            let c = supervise(&log, &a[1..]);
+            log.line(&format!("KẾT THÚC {c}"));
+            c
+        }
+        Some("worker") if a.len() >= 2 => {
+            let secs = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+            worker(&log, secs, a.get(3).map_or("", |s| s.as_str()))
+        }
+        Some("stop") => unsafe { (SetEvent(stop_event()) == 0) as i32 },
+        _ => 64,
+    };
+    exit(code)
+}

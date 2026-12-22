@@ -1,0 +1,11 @@
+# Build output and local run files (never published)
+target/
+stage/
+*.zip
+# Files the app writes next to fand.exe at run time
+*.log
+*.log.old
+*.mode
+*.curve
+*.fan
+*.tested
