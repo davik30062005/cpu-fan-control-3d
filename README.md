@@ -49,10 +49,21 @@ The 3D picture in the window is drawn for your own computer:
 ## How to start
 
 1. Install PawnIO from https://pawnio.eu first.
-2. Unzip `cpu-fan-control-3d-windows-x64.zip` into a **new, empty folder**, not directly into Downloads. `fand.exe` runs as administrator, so no other files should be beside it. Keep `fand.exe` and `fanui.exe` in the same folder.
+2. Run `TemperatureTools-Setup-1.0.0.exe` from the Releases page (recommended since 0.7.0). For an older zip release: unzip `cpu-fan-control-3d-windows-x64.zip` into a **new, empty folder**, not directly into Downloads. `fand.exe` runs as administrator, so no other files should be beside it. Keep `fand.exe` and `fanui.exe` in the same folder.
 3. Start `fanui.exe`. If the window says PawnIO is missing, install it and start again.
 4. Press the button to turn fan control on ("Bật chỉnh quạt" in the window). Accept the Windows administrator question.
 5. On every board except the tested one (MSI MPG B650I EDGE WIFI), the program asks you to choose the port of the CPU fan first. Press "Chọn quạt CPU" ("Pick CPU fan") and follow section "Pick the CPU fan port".
+
+## Installed version and start with Windows
+
+From version 0.7.0 the program can also be installed with the setup program (together with Temperature Widget). It installs into Program Files. The option to start with Windows (on by default) does two things:
+
+- `fanui.exe --tray` starts as a tray icon when you sign in.
+- A scheduled task "CpuFanControl3D" runs `fand.exe boot` with administrator rights. It starts fan control **only if you had turned it on** in the window and had not pressed "Dừng chỉnh quạt" afterwards. Otherwise it does nothing and the BIOS controls the fan.
+
+If fand stopped by itself (an error, or an upgrade), the tray menu and the window's title bar menu offer "Không tự bật chỉnh quạt khi mở máy" to turn the automatic start off. If `fand.exe` is force-killed, the graphics card fan stays at the last percentage set until fan control is started again or the computer restarts.
+
+`fand stop` turns fan control off and forgets that it was on. `fand quit` stops it (the fans go back to the BIOS and the driver) but keeps the setting; the setup program uses this when upgrading and uninstalling.
 
 ## Pick the CPU fan port
 
@@ -94,6 +105,7 @@ Points of the built-in curves, as temperature (°C) : fan speed (%). The speed i
 - **Driver reset or sleep and resume** can return the fan to automatic without any message. The self-check finds this and sends the change again.
 - **The CPU fan comes first.** A problem with the graphics card must not delay or stop the CPU fan control.
 - The graphics card is controlled through AMD's own driver interface (ADL Overdrive5), not through PawnIO.
+- From version 0.7.0 the program loads `atiadlxx.dll` from the folder of the running driver (in the Windows DriverStore) and uses the copy in System32 only if that fails. A copy in System32 left over from another driver can be listed but answers every reading with an error, so the fan could not be set.
 
 **Which cards.**
 

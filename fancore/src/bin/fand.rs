@@ -1,6 +1,12 @@
 //! App chỉnh quạt CPU chạy ngầm (cần quyền admin).
-//!   fand run <file log> [số giây]   chạy; không ghi số giây thì chạy mãi
-//!   fand stop                       dừng và trả quạt về BIOS
+//!   fand run <file log> [số giây]   chạy; không ghi số giây thì chạy mãi (và nhớ là người dùng đã bật)
+//!   fand stop                       dừng và trả quạt về BIOS (người dùng tắt: lần sau mở máy không tự bật, kể cả
+//!                                   khi fand đang không chạy)
+//!   fand quit                       dừng và trả quạt về BIOS nhưng vẫn nhớ trạng thái bật (bộ cài đặt dùng)
+//!   fand boot                       Task Scheduler gọi lúc đăng nhập: chỉ chạy nếu người dùng đang bật
+//!   fand install-startup [tài khoản]  tạo task chạy `fand boot` bằng quyền cao nhất (TÊN, MÁY\TÊN hoặc SID;
+//!                                     không ghi thì lấy tài khoản đang chạy lệnh). Chỉ khi fand nằm trong Program Files.
+//!   fand remove-startup             xóa task đó
 //! Main nào không biết trước quạt CPU cắm ở đâu thì chỉ đọc, cho tới khi người dùng chọn cổng (file `<log>.fan`)
 //! và quạt ở cổng đó qua được bước thử.
 //! Tiến trình chính canh tiến trình con `worker`. Con chết hoặc treo thì trả quạt về BIOS.
@@ -9,7 +15,7 @@
 //! Mọi lệnh tới card chạy ở luồng riêng, để driver VGA chậm hay treo không làm trễ quạt CPU.
 #![windows_subsystem = "windows"]
 use fancore::pilot::{chosen, tested, Floor, Trial, Verdict};
-use fancore::{custom_default, gpu::{FanControl, Gpu}, gpufan::{GpuFan, Marker, Report}, hw::{program_files, Cpu}, lenovo::{known_laptop, Laptop}, msi::{self, LaptopFan, Memory, Setting}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
+use fancore::{custom_default, gpu::{FanControl, Gpu}, gpufan::{GpuFan, Marker, Report}, hw::{local_app_data, program_files, wanted_file, Cpu}, lenovo::{known_laptop, Laptop}, msi::{self, LaptopFan, Memory, Setting}, parse_curve, smbus::Ram, superio::Board, Config, Controller, MIN_DUTY};
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -616,6 +622,82 @@ fn supervise(log: &Log, args: &[String]) -> i32 {
     if fine { 1 } else { 4 }
 }
 
+/// Ghi hoặc xóa file nhớ trạng thái bật. Trả về có làm được không (xóa file vốn không có là được).
+fn remember(on: bool) -> bool {
+    let file = wanted_file();
+    if !on { return std::fs::remove_file(file).map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| true) }
+    let _ = file.parent().map(std::fs::create_dir_all);
+    std::fs::write(file, "1\n").is_ok()
+}
+
+/// Mở máy: không bật gì nếu người dùng chưa bật trong app. File log giống chỗ fanui dùng.
+fn boot() -> i32 {
+    if !wanted_file().exists() { return 0 }
+    let Some(dir) = local_app_data().map(|d| d.join("CpuFanControl3D")) else { return 2 };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("quat.log").to_string_lossy().into_owned();
+    let log = Log(path.clone());
+    let code = supervise(&log, &[path]);
+    log.line(&format!("KẾT THÚC {code}"));
+    code
+}
+
+const TASK: &str = "CpuFanControl3D";
+/// Tên tài khoản ("TÊN" hoặc "MÁY\TÊN") hay SID mà Windows chấp nhận.
+fn valid_account(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && s.matches('\\').count() <= 1 && !s.starts_with('\\') && !s.ends_with('\\')
+        && !s.chars().any(|c| c.is_control() || "<>\"/[]:;|=,+*?".contains(c))
+}
+fn schtasks(args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = fancore::hw::system32("schtasks.exe");
+    Command::new(exe).args(args).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success())
+}
+/// Tạo (hoặc thay) task chạy `fand boot` lúc đăng nhập bằng quyền cao nhất, không hỏi UAC.
+/// Không giới hạn thời gian chạy và không cho Task Scheduler tắt ngang, vì tắt ngang thì không ai trả quạt.
+fn install_startup(user: Option<&str>) -> bool {
+    let xml_escape = |s: String| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let user = match user {
+        Some(u) if valid_account(u) => u.to_string(),
+        Some(_) => return false,
+        None => format!("{}\\{}", var("USERDOMAIN"), var("USERNAME")),
+    };
+    let user = xml_escape(user);
+    let Ok(exe) = std::env::current_exe() else { return false };
+    // Task chạy quyền cao nhất: chỉ trỏ vào file trong Program Files, nơi người dùng thường không sửa được.
+    let (Ok(real), Ok(safe)) = (exe.canonicalize(), program_files().canonicalize()) else { return false };
+    if !real.starts_with(safe) { return false }
+    let exe = xml_escape(exe.display().to_string());
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId><Delay>PT10S</Delay></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>boot</Arguments></Exec></Actions>
+</Task>"#
+    );
+    // File tạm nằm trong thư mục chỉ admin ghi được, để không ai tráo nội dung trước khi schtasks đọc.
+    let path = program_files().join("CPU Fan Control 3D").join("task.xml");
+    let _ = path.parent().map(std::fs::create_dir_all);
+    let mut bytes = vec![0xFF, 0xFE];
+    for u in xml.encode_utf16() { bytes.extend_from_slice(&u.to_le_bytes()) }
+    if std::fs::write(&path, bytes).is_err() { return false }
+    let ok = schtasks(&["/Create", "/TN", TASK, "/XML", &path.to_string_lossy(), "/F"]);
+    let _ = std::fs::remove_file(path);
+    ok
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     // Không đi theo đường nối thư mục do chương trình không có quyền admin tạo, vì file nhật ký nằm trong thư mục
@@ -624,6 +706,8 @@ fn main() {
     let log = Log(a.get(1).cloned().unwrap_or_else(|| "fand.log".into()));
     let code = match a.first().map(String::as_str) {
         Some("run") if a.len() >= 2 => {
+            // Có số giây là chạy thử, không tính là người dùng bật.
+            if a.len() == 2 && !remember(true) { log.line("canh: không ghi được trạng thái bật, mở máy sẽ không tự bật") }
             let c = supervise(&log, &a[1..]);
             log.line(&format!("KẾT THÚC {c}"));
             c
@@ -632,7 +716,15 @@ fn main() {
             let secs = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
             worker(&log, secs, a.get(3).map_or("", |s| s.as_str()))
         }
-        Some("stop") => unsafe { (SetEvent(stop_event()) == 0) as i32 },
+        Some("stop") => {
+            let forgotten = remember(false);
+            let sent = unsafe { SetEvent(stop_event()) != 0 };
+            !(forgotten && sent) as i32
+        }
+        Some("quit") => unsafe { (SetEvent(stop_event()) == 0) as i32 },
+        Some("boot") => boot(),
+        Some("install-startup") => !install_startup(a.get(1).map(String::as_str)) as i32,
+        Some("remove-startup") => !schtasks(&["/Delete", "/TN", TASK, "/F"]) as i32,
         _ => 64,
     };
     exit(code)

@@ -1,6 +1,8 @@
 //! Số liệu hệ thống không cần quyền admin.
 use fancore::gpu::Gpu;
+use std::cell::RefCell;
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Performance::*;
 use windows_sys::Win32::System::Registry::*;
@@ -27,7 +29,26 @@ pub struct Live {
 /// Một nhân vật lý: bộ đếm của từng luồng và xung gốc (MHz).
 struct Core { threads: Vec<isize>, base: f32 }
 
-pub struct System { query: isize, load: isize, perf: isize, cores: Vec<Core>, base: f32, drive: Vec<u16>, gpu: Option<Gpu> }
+pub struct System { query: isize, load: isize, perf: isize, cores: Vec<Core>, base: f32, drive: Vec<u16>, gpu: RefCell<Card> }
+
+/// Card đang đọc. Mở app lúc driver chưa sẵn sàng thì đọc lỗi: lâu lâu mở lại.
+struct Card { gpu: Option<Gpu>, failures: u32, retries: u32, opened: Instant }
+/// Đọc lỗi liền bấy nhiêu lần, và cách lần mở trước ít nhất `REOPEN_AFTER`, thì mở lại.
+const FAILURES: u32 = 3;
+const REOPEN_AFTER: Duration = Duration::from_secs(30);
+/// Card đọc được nhiệt mà không báo mức quạt (có card vốn không có quạt) chỉ được mở lại bấy nhiêu lần.
+const FAN_RETRIES: u32 = 10;
+
+impl Card {
+    fn open() -> Self { Self { gpu: Gpu::open().ok(), failures: 0, retries: 0, opened: Instant::now() } }
+    fn follow(&mut self, temp: Option<f32>, fan: Option<f32>) {
+        let failed = temp.is_none() || fan.is_none() && self.retries < FAN_RETRIES;
+        self.failures = if failed { self.failures.saturating_add(1) } else { 0 };
+        if self.failures < FAILURES || self.opened.elapsed() < REOPEN_AFTER { return }
+        if let Ok(gpu) = Gpu::open() { self.gpu = Some(gpu) }
+        (self.failures, self.retries, self.opened) = (0, self.retries.saturating_add(1), Instant::now());
+    }
+}
 
 fn text(path: &str, name: &str) -> String {
     let mut b = [0u16; 256];
@@ -152,7 +173,7 @@ impl System {
                 base: c.first().and_then(|&t| mhz(flat_index(&map, t))).unwrap_or(base),
             }).collect();
             PdhCollectQueryData(query);
-            Self { query, load, perf, cores, base, drive: system_drive(), gpu: Gpu::open().ok() }
+            Self { query, load, perf, cores, base, drive: system_drive(), gpu: RefCell::new(Card::open()) }
         }
     }
     pub fn read(&self) -> Live {
@@ -168,9 +189,13 @@ impl System {
             m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
             if GlobalMemoryStatusEx(&mut m) != 0 { m.dwMemoryLoad as f32 } else { NAN }
         };
-        let g = self.gpu.as_ref();
+        let mut card = self.gpu.borrow_mut();
+        let g = card.gpu.as_ref();
         let a = g.and_then(|g| g.activity().ok());
         let of = |f: fn(&fancore::gpu::Activity) -> f32| a.as_ref().map_or(NAN, f);
+        let temp = g.and_then(|g| g.temperature().ok());
+        let fan = g.and_then(|g| g.fan_percent().ok());
+        card.follow(temp, fan);
         Live {
             cpu_mhz: value(self.perf) * self.base / 100.0,
             // Luồng bận nhất quyết định xung của nhân.
@@ -179,7 +204,7 @@ impl System {
             cpu_load: { let v = value(self.load); if v > 100.0 { 100.0 } else { v } }, ram,
             disk: if total > 0 { 100.0 * (1.0 - free as f32 / total as f32) } else { NAN },
             gpu_mhz: of(|a| a.core), vram_mhz: of(|a| a.memory), gpu_load: of(|a| a.load),
-            gpu_temp: g.and_then(|g| g.temperature().ok()).unwrap_or(NAN), gpu_fan: g.and_then(|g| g.fan_percent().ok()).unwrap_or(NAN),
+            gpu_temp: temp.unwrap_or(NAN), gpu_fan: fan.unwrap_or(NAN),
         }
     }
 }

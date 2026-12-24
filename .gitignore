@@ -9,3 +9,4 @@ stage/
 *.curve
 *.fan
 *.tested
+installer/out/

@@ -7,6 +7,7 @@ use crate::hw::{Dll, Result};
 use std::cmp::Reverse;
 use std::ffi::{c_void, CStr};
 use std::fmt::Write;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::rc::Rc;
 
@@ -337,8 +338,23 @@ struct Adl {
     _dll: Dll,
 }
 impl Adl {
-    fn open() -> Result<Self> {
-        let dll = Dll::load("atiadlxx.dll", 0x800)?;
+    /// atiadlxx.dll trong System32 có thể còn sót từ driver khác (mọi phép đọc đều lỗi),
+    /// nên thử bản đi kèm driver đang chạy (`driver_dirs`) trước.
+    fn open(driver_dirs: &[PathBuf]) -> Result<Self> {
+        let mut last = Err("không nạp được atiadlxx.dll".into());
+        let paths = driver_dirs.iter().map(|d| d.join("atiadlxx.dll"));
+        for path in paths.chain([crate::hw::system32("atiadlxx.dll")]) {
+            let Ok(dll) = Dll::load(&path.to_string_lossy(), 0x900) else { continue };
+            let module = dll.handle();
+            match Self::start(dll) {
+                Ok(adl) => return Ok(adl),
+                // Nhả ra, để lần thử sau không nhận nhầm bản này.
+                Err(e) => { Dll::free(module); last = Err(e) }
+            }
+        }
+        last
+    }
+    fn start(dll: Dll) -> Result<Self> {
         unsafe {
             let create: CreateFn = func(&dll, c"ADL2_Main_Control_Create")?;
             let mut a = Self {
@@ -505,6 +521,7 @@ struct EnumAdapters { count: u32, list: *mut KmtAdapterInfo }
 #[repr(C)]
 struct Query { handle: u32, kind: i32, data: *mut c_void, size: u32 }
 
+const QAI_UMD_NAME: i32 = 1;
 const QAI_SEGMENT_SIZE: i32 = 3;
 const QAI_ADDRESS: i32 = 6;
 const QAI_REGISTRY: i32 = 8;
@@ -513,6 +530,22 @@ const QAI_DEVICE_IDS: i32 = 31;
 const QAI_NODE_PERF: i32 = 61;
 const QAI_PERF: i32 = 62;
 const QAI_PERF_CAPS: i32 = 63;
+
+/// D3DKMT_UMDFILENAMEINFO.
+#[repr(C)]
+struct UmdName {
+    /// KMTUMDVERSION: 2 = DirectX 11.
+    version: i32,
+    path: [u16; 260],
+}
+
+/// Thư mục chứa file driver `file`, chỉ nhận khi nằm trong DriverStore dưới `system` (fand chạy quyền admin,
+/// không nạp DLL từ nơi khác). Card phần mềm trả về tên không kèm đường dẫn nên bị bỏ.
+fn driver_dir(file: &str, system: &str) -> Option<PathBuf> {
+    let store = format!(r"{system}\DriverStore\").to_ascii_lowercase();
+    if !file.to_ascii_lowercase().starts_with(&store) { return None }
+    file.rsplit_once('\\').map(|(dir, _)| PathBuf::from(dir))
+}
 
 /// D3DKMT_ADAPTER_PERFDATA.
 #[repr(C)]
@@ -577,15 +610,32 @@ impl KmtLib {
             }))
         }
     }
-    fn cards(self: Rc<Self>) -> Vec<Card> {
+    /// Mọi adapter Windows thấy. Mỗi handle được đóng khi `KmtCard` bị bỏ, kể cả card bị loại.
+    fn handles(self: &Rc<Self>) -> Vec<KmtCard> {
         let mut list = [KmtAdapterInfo::default(); 16];
         let mut e = EnumAdapters { count: list.len() as u32, list: list.as_mut_ptr() };
         if unsafe { (self.enumerate)(&mut e) } < 0 {
             return vec![];
         }
-        // Mỗi handle được đóng khi `KmtCard` bị bỏ, kể cả card bị loại.
-        list.iter().take(e.count as usize).filter_map(|a| {
-            let mut card = KmtCard { lib: self.clone(), handle: a.handle, max_rpm: 0 };
+        list.iter().take(e.count as usize).map(|a| KmtCard { lib: self.clone(), handle: a.handle, max_rpm: 0 }).collect()
+    }
+    /// Thư mục của các driver đang chạy, card nhiều bộ nhớ riêng (card rời) trước.
+    fn driver_dirs(self: &Rc<Self>) -> Vec<PathBuf> {
+        let Some(system) = crate::hw::system_dir() else { return vec![] };
+        let mut found: Vec<(u64, PathBuf)> = self.handles().iter().filter_map(|card| {
+            let mut umd = UmdName { version: 2, path: [0; 260] };
+            if !card.query(QAI_UMD_NAME, &mut umd) { return None }
+            let end = umd.path.iter().position(|&c| c == 0).unwrap_or(umd.path.len());
+            let dir = driver_dir(&String::from_utf16_lossy(&umd.path[..end]), &system)?;
+            let mut mem = [0u64; 3];
+            let vram = if card.query(QAI_SEGMENT_SIZE, &mut mem) { mem[0] } else { 0 };
+            Some((vram, dir))
+        }).collect();
+        found.sort_by_key(|f| Reverse(f.0));
+        found.into_iter().map(|f| f.1).collect()
+    }
+    fn cards(self: Rc<Self>) -> Vec<Card> {
+        self.handles().into_iter().filter_map(|mut card| {
             let mut flags = 0u32;
             if !card.query(QAI_TYPE, &mut flags) || !kmt_real(flags) {
                 return None;
@@ -651,9 +701,12 @@ impl Drop for KmtCard {
 /// Mọi card mọi nguồn thấy được, xếp theo thứ tự nguồn, và lỗi của nguồn không mở được.
 fn scan() -> (Vec<Card>, Vec<String>) {
     let (mut cards, mut errors) = (vec![], vec![]);
+    // D3DKMT mở trước để biết thư mục driver cho ADL; card của nó vẫn xếp sau cùng.
+    let kmt = KmtLib::open();
+    let dirs = kmt.as_ref().map(|k| k.driver_dirs()).unwrap_or_default();
     match Nvml::open() { Ok(n) => cards.extend(Rc::new(n).cards()), Err(e) => errors.push(format!("NVML: {e}")) }
-    match Adl::open() { Ok(a) => cards.extend(Rc::new(a).cards()), Err(e) => errors.push(format!("ADL: {e}")) }
-    match KmtLib::open() { Ok(k) => cards.extend(k.cards()), Err(e) => errors.push(format!("D3DKMT: {e}")) }
+    match Adl::open(&dirs) { Ok(a) => cards.extend(Rc::new(a).cards()), Err(e) => errors.push(format!("ADL: {e}")) }
+    match kmt { Ok(k) => cards.extend(k.cards()), Err(e) => errors.push(format!("D3DKMT: {e}")) }
     (cards, errors)
 }
 
@@ -905,7 +958,18 @@ mod tests {
     }
 
     #[test]
+    fn only_driver_store_folders_are_used() {
+        let system = r"C:\Windows\system32";
+        let file = r"C:\Windows\System32\DriverStore\FileRepository\u1.inf_amd64_0\B1\aticfx64.dll";
+        assert_eq!(driver_dir(file, system), Some(PathBuf::from(r"C:\Windows\System32\DriverStore\FileRepository\u1.inf_amd64_0\B1")));
+        for other in ["d3d10warp.dll", "", r"C:\Users\x\aticfx64.dll", r"C:\Windows\System32\aticfx64.dll"] {
+            assert_eq!(driver_dir(other, system), None, "{other}");
+        }
+    }
+
+    #[test]
     fn struct_sizes_match_the_drivers() {
+        assert_eq!(size_of::<UmdName>(), 524);
         assert_eq!((size_of::<PerfData>(), size_of::<PerfCaps>(), size_of::<NodePerf>()), (64, 40, 56));
         assert_eq!((size_of::<KmtAdapterInfo>(), size_of::<Query>(), size_of::<PmLog>()), (20, 24, 2052));
         assert_eq!((size_of::<RawActivity>(), size_of::<FanValue>(), size_of::<FanInfo>()), (40, 16, 24));

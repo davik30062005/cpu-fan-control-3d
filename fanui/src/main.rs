@@ -1,7 +1,8 @@
 //! Cửa sổ, chuột và biểu tượng khay của app chỉnh quạt. Không ghi gì xuống phần cứng:
 //! chỉ đọc nhật ký của fand, gửi tên chế độ quạt qua file `<log>.mode`, đường quạt tùy chỉnh qua `<log>.curve`
 //! và cổng quạt CPU mà người dùng chọn qua `<log>.fan`.
-//! Cách dùng: fanui [<fand.exe> <file log>]. Không ghi gì thì dùng fand.exe nằm cạnh fanui.exe
+//! Cách dùng: fanui [--tray] hoặc fanui <fand.exe> <file log>. `--tray`: chỉ hiện biểu tượng khay (dùng lúc mở máy).
+//! Không ghi đường dẫn thì dùng fand.exe nằm cạnh fanui.exe
 //! và thư mục %LOCALAPPDATA%\CpuFanControl3D.
 #![windows_subsystem = "windows"]
 use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, VGA};
@@ -29,6 +30,11 @@ const TRAY: u32 = WM_APP + 1;
 // Tránh số 1 và 2: Windows gửi hai số đó khi bấm Enter và Esc.
 const SHOW: usize = 3;
 const QUIT: usize = 4;
+/// Tắt việc tự bật chỉnh quạt lúc mở máy khi fand đang dừng.
+const FORGET: usize = 5;
+/// Cùng việc đó trong menu của thanh tiêu đề (số phải chia hết cho 16 và nhỏ hơn 0xF000).
+const FORGET_SYS: usize = 0x100;
+const FORGET_TEXT: &str = "Không tự bật chỉnh quạt khi mở máy";
 /// Các dòng của bảng chọn cổng quạt CPU.
 const FAN0: usize = 1000;
 const BUTTON0: usize = 100;
@@ -299,6 +305,16 @@ unsafe fn toggle_power(h: HWND) {
         with(|a| { a.busy = 1; a.starting = false });
         alert(h, "Không chạy được fand.exe bằng quyền admin.");
     }
+}
+/// fand đang dừng nhưng lần mở máy sau vẫn sẽ tự bật (nó thoát vì lỗi, bị tắt ngang, hoặc bộ cài đặt dừng).
+fn can_forget() -> bool {
+    with(|a| a.s.status.is_none()).unwrap_or(false) && fancore::hw::wanted_file().exists()
+}
+/// `fand stop` xóa trạng thái bật (cần quyền admin).
+unsafe fn forget(h: HWND) {
+    let Some(exe) = with(|a| a.exe.clone()) else { return };
+    let r = ShellExecuteW(h, wide("runas").as_ptr(), wide(&exe).as_ptr(), wide("stop").as_ptr(), null(), SW_HIDE);
+    if r as isize <= 32 { alert(h, "Không chạy được fand.exe bằng quyền admin.") }
 }
 /// Hỏi người dùng quạt CPU cắm ở cổng nào. fand sẽ thử cổng đó trước khi chỉnh thật.
 unsafe fn pick_fan(h: HWND) {
@@ -576,6 +592,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 _ => {}
             },
             SHOW => show(h),
+            FORGET => forget(h),
             QUIT => { DestroyWindow(h); }
             _ => {}
         },
@@ -584,6 +601,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_RBUTTONUP => {
                 let menu = CreatePopupMenu();
                 AppendMenuW(menu, MF_STRING, SHOW, wide("Mở cửa sổ").as_ptr());
+                if can_forget() { AppendMenuW(menu, MF_STRING, FORGET, wide(FORGET_TEXT).as_ptr()); }
                 AppendMenuW(menu, MF_STRING, QUIT, wide("Đóng giao diện (quạt vẫn được chỉnh)").as_ptr());
                 let mut p: POINT = std::mem::zeroed();
                 GetCursorPos(&mut p);
@@ -593,6 +611,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             _ => {}
         },
+        WM_INITMENUPOPUP => {
+            EnableMenuItem(GetSystemMenu(h, 0), FORGET_SYS as u32, MF_BYCOMMAND | if can_forget() { MF_ENABLED } else { MF_GRAYED });
+            return DefWindowProcW(h, m, w, l);
+        }
+        WM_SYSCOMMAND if w & 0xFFF0 == FORGET_SYS => forget(h),
         WM_CLOSE => { spin(h, false); ShowWindow(h, SW_HIDE); }
         WM_DESTROY => { tray(h, NIM_DELETE); PostQuitMessage(0) }
         // Explorer khởi động lại thì phải thêm lại biểu tượng khay.
@@ -617,8 +640,12 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         let title = wide("Chỉnh quạt");
         let class = wide("FanUiWindow");
+        let hidden = std::env::args().any(|a| a == "--tray");
         let other = FindWindowW(class.as_ptr(), null());
-        if !other.is_null() { return show(other) }
+        if !other.is_null() {
+            if !hidden { show(other) }
+            return;
+        }
         let Some((exe, log)) = paths() else { return alert(null_mut(), "Không thấy fand.exe. Hãy để fand.exe và fanui.exe trong cùng một thư mục.") };
         let inst = GetModuleHandleW(null());
         let mut wc: WNDCLASSEXW = std::mem::zeroed();
@@ -681,9 +708,10 @@ fn main() {
         let bg: COLORREF = (BG & 0xFF) << 16 | BG & 0xFF00 | BG >> 16;
         for (id, v) in [(20, 1u32), (35, bg)] { DwmSetWindowAttribute(h, id, &v as *const u32 as _, 4); }
 
+        AppendMenuW(GetSystemMenu(h, 0), MF_STRING, FORGET_SYS, wide(FORGET_TEXT).as_ptr());
         tray(h, NIM_ADD);
         SetTimer(h, T_STATUS, 1000, None);
-        show(h);
+        if !hidden { show(h) }
         start_move(h);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {

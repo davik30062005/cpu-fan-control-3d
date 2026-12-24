@@ -12,6 +12,7 @@ pub type Result<T> = std::result::Result<T, String>;
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
+    fn FreeLibrary(module: Handle) -> i32;
     fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
     fn CreateMutexW(attr: *const c_void, owner: i32, name: *const u16) -> Handle;
     fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> Handle;
@@ -24,13 +25,18 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-/// DLL được giữ cho đến khi chương trình kết thúc.
+/// DLL được giữ cho đến khi chương trình kết thúc (trừ khi gọi `free`).
 pub(crate) struct Dll(Handle);
 impl Dll {
-    /// `flags`: 0x800 = chỉ tìm trong System32, 0 = dùng đường dẫn đầy đủ.
+    /// `flags`: 0x800 = chỉ tìm trong System32, 0x900 = đường dẫn đầy đủ, DLL đi kèm chỉ tìm cạnh nó và trong System32.
     pub(crate) fn load(path: &str, flags: u32) -> Result<Self> {
         let h = unsafe { LoadLibraryExW(wide(path).as_ptr(), null_mut(), flags) };
         if h.is_null() { Err(format!("không nạp được {path}")) } else { Ok(Self(h)) }
+    }
+    pub(crate) fn handle(&self) -> Handle { self.0 }
+    /// Nhả một DLL không dùng được. Không còn con trỏ hàm nào của nó được gọi nữa.
+    pub(crate) fn free(module: Handle) {
+        unsafe { FreeLibrary(module) };
     }
     pub(crate) fn get(&self, name: &CStr) -> Result<*mut c_void> {
         let p = unsafe { GetProcAddress(self.0, name.as_ptr()) };
@@ -42,11 +48,30 @@ impl Dll {
 extern "system" {
     fn SHGetFolderPathW(owner: *mut c_void, folder: i32, token: *mut c_void, flags: u32, path: *mut u16) -> i32;
 }
-/// Thư mục Program Files theo Windows, không theo biến môi trường (người dùng thường sửa được biến đó).
-pub fn program_files() -> std::path::PathBuf {
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+}
+fn folder(csidl: i32) -> Option<std::path::PathBuf> {
     let mut buf = [0u16; 260];
-    if unsafe { SHGetFolderPathW(null_mut(), 0x26, null_mut(), 0, buf.as_mut_ptr()) } != 0 { return r"C:\Program Files".into() }
-    String::from_utf16_lossy(buf.split(|&c| c == 0).next().unwrap_or_default()).into()
+    if unsafe { SHGetFolderPathW(null_mut(), csidl, null_mut(), 0, buf.as_mut_ptr()) } != 0 { return None }
+    Some(String::from_utf16_lossy(buf.split(|&c| c == 0).next().unwrap_or_default()).into())
+}
+/// Thư mục Program Files theo Windows, không theo biến môi trường (người dùng thường sửa được biến đó).
+pub fn program_files() -> std::path::PathBuf { folder(0x26).unwrap_or_else(|| r"C:\Program Files".into()) }
+/// Thư mục AppData\Local của người đang đăng nhập.
+pub fn local_app_data() -> Option<std::path::PathBuf> { folder(0x1C) }
+/// File nhớ "người dùng đang bật chỉnh quạt", trong thư mục chỉ admin ghi được (ai cũng đọc được).
+pub fn wanted_file() -> std::path::PathBuf { program_files().join("CPU Fan Control 3D").join("autostart.txt") }
+/// Đường dẫn đầy đủ của một file trong System32.
+pub fn system32(name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(system_dir().unwrap_or_else(|| r"C:\Windows\System32".into())).join(name)
+}
+/// Thư mục System32.
+pub(crate) fn system_dir() -> Option<String> {
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
 }
 /// Thư viện của driver PawnIO, cần có để đọc và chỉnh chip quạt.
 pub fn pawnio_dll() -> std::path::PathBuf { program_files().join("PawnIO").join("PawnIOLib.dll") }
@@ -94,7 +119,7 @@ pub(crate) struct Module {
 }
 impl Module {
     pub(crate) fn load(blob: &[u8]) -> Result<Self> {
-        let dll = Dll::load(&pawnio_dll().to_string_lossy(), 0)?;
+        let dll = Dll::load(&pawnio_dll().to_string_lossy(), 0x900)?;
         unsafe {
             let open: OpenFn = std::mem::transmute(dll.get(c"pawnio_open")?);
             let load: LoadFn = std::mem::transmute(dll.get(c"pawnio_load")?);

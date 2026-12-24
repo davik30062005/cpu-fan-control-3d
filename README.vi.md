@@ -47,10 +47,21 @@ Hình 3D trong cửa sổ được vẽ theo máy tính của bạn:
 ## Cách bắt đầu
 
 1. Cài PawnIO từ https://pawnio.eu trước.
-2. Giải nén `cpu-fan-control-3d-windows-x64.zip` vào một **thư mục mới, trống**, đừng giải nén thẳng vào Downloads. `fand.exe` chạy bằng quyền quản trị nên không nên có file lạ nằm cạnh nó. Giữ `fand.exe` và `fanui.exe` trong cùng thư mục.
+2. Chạy `TemperatureTools-Setup-1.0.0.exe` ở trang Releases (nên dùng từ bản 0.7.0). Với bản zip cũ hơn: giải nén `cpu-fan-control-3d-windows-x64.zip` vào một **thư mục mới, trống**, đừng giải nén thẳng vào Downloads. `fand.exe` chạy bằng quyền quản trị nên không nên có file lạ nằm cạnh nó. Giữ `fand.exe` và `fanui.exe` trong cùng thư mục.
 3. Chạy `fanui.exe`. Nếu cửa sổ báo thiếu PawnIO, hãy cài nó rồi chạy lại.
 4. Bấm nút bật chỉnh quạt ("Bật chỉnh quạt" trong cửa sổ). Đồng ý khi Windows hỏi quyền quản trị.
 5. Trên mọi main trừ main đã thử (MSI MPG B650I EDGE WIFI), chương trình yêu cầu bạn chọn cổng quạt CPU trước. Bấm "Chọn quạt CPU" và làm theo mục "Chọn cổng quạt CPU" bên dưới.
+
+## Bản cài đặt và khởi động cùng Windows
+
+Từ bản 0.7.0 chương trình có thể cài bằng bộ cài đặt (chung với Temperature Widget), vào thư mục Program Files. Tùy chọn khởi động cùng Windows (mặc định bật) làm hai việc:
+
+- `fanui.exe --tray` chạy thành biểu tượng ở khay khi bạn đăng nhập.
+- Task "CpuFanControl3D" chạy `fand.exe boot` bằng quyền quản trị. Nó chỉ bật chỉnh quạt **nếu bạn đã bật** trong cửa sổ và sau đó chưa bấm "Dừng chỉnh quạt". Nếu không, nó không làm gì và BIOS vẫn chỉnh quạt.
+
+Nếu fand tự dừng (bị lỗi, hoặc do nâng cấp), menu ở khay và menu trên thanh tiêu đề cửa sổ có mục "Không tự bật chỉnh quạt khi mở máy" để tắt việc tự bật. Nếu `fand.exe` bị tắt ngang, quạt card đồ họa giữ nguyên mức % đặt lần cuối cho tới khi bật lại chỉnh quạt hoặc khởi động lại máy.
+
+`fand stop` tắt chỉnh quạt và quên trạng thái bật. `fand quit` chỉ dừng (quạt về BIOS và driver) nhưng vẫn nhớ; bộ cài đặt dùng lệnh này khi nâng cấp và gỡ cài đặt.
 
 ## Chọn cổng quạt CPU
 
@@ -143,7 +154,7 @@ Nếu máy của bạn nằm trong nhóm "chưa thử", chương trình có th�
 
 ## Những việc chương trình không làm được
 
-- Quạt card đồ họa (từ bản 0.4.0): mở thẻ "Quạt VGA" để chọn chế độ. Mặc định là "Theo card": driver tự chỉnh, chương trình không đụng vào. Ở chế độ khác, quạt không chạy dưới 40% và chạy 100% khi card từ 85 °C. Card không làm theo thì chương trình trả quạt cho driver. Mới thử thật trên AMD Radeon RX 580. Card AMD RX 5000 trở lên, NVIDIA và Intel hiện chỉ xem được, chưa chỉnh được.
+- Quạt card đồ họa (từ bản 0.4.0): mở thẻ "Quạt VGA" để chọn chế độ. Mặc định là "Theo card": driver tự chỉnh, chương trình không đụng vào. Ở chế độ khác, quạt không chạy dưới 40% và chạy 100% khi card từ 85 °C. Card không làm theo thì chương trình trả quạt cho driver. Mới thử thật trên AMD Radeon RX 580. Từ bản 0.7.0 chương trình nạp `atiadlxx.dll` từ thư mục của driver đang chạy (DriverStore), không được mới dùng bản trong System32 (bản này có thể còn sót từ driver khác và không đọc được gì). Card AMD RX 5000 trở lên, NVIDIA và Intel hiện chỉ xem được, chưa chỉnh được.
 - Không chỉnh được quạt laptop, trừ các chế độ thử nghiệm cho hai dòng máy MSI và Lenovo IdeaPad Gaming 3. Xem hai mục về quạt laptop ở trên.
 - Không báo được cổng USB, vì Windows không cho biết thiết bị USB cắm ở lỗ nào.
 - Chương trình chỉ chỉnh một cổng: cổng dùng làm quạt CPU. Các cổng khác chỉ được hiện tốc độ, nếu chip có báo.
