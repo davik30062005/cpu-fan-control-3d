@@ -114,6 +114,29 @@ Trên IdeaPad Gaming 3, thẻ "Quạt laptop" đổi giữa đúng các chế đ
 
 Hãy báo kết quả, tốt hay xấu, trong mục Issues, kèm các dòng cuối của `quat.log`.
 
+## Quạt laptop Lenovo ThinkPad P1 Gen 2 (thử nghiệm)
+
+**Tình trạng: chưa từng chạy trên ThinkPad thật, mới thử bằng chip giả lập.** Có sau bản 0.7.0.
+
+Trên ThinkPad P1 Gen 2 (và X1 Extreme Gen 2, cùng dòng BIOS), thẻ "Quạt laptop" có sáu chế độ. Chương trình đặt mức quạt từ 1 đến 7 cho cả hai quạt cùng lúc, theo thứ nóng hơn trong CPU và VGA.
+
+| Chế độ | Tác dụng |
+|---|---|
+| Theo máy (mặc định) | Máy tự chỉnh quạt. Chương trình không ghi gì. |
+| Êm, Chuẩn, Mát | Đường quạt có sẵn, từ ít ồn tới mát hơn. |
+| Tối đa | Luôn chạy mức 7. Rất ồn. |
+| Tùy chỉnh | Đường quạt bạn tự vẽ. 30% là mức 1, 100% là mức 7. |
+
+- **Máy nào dùng được:** chỉ ThinkPad có phiên bản BIOS bắt đầu bằng `N2O`.
+- **Phải cài PawnIO.** Hãy tắt phần mềm quạt khác như TPFanControl trước.
+- **Chương trình không bao giờ tắt hẳn quạt** (không dùng mức 0). Muốn quạt được nghỉ khi máy mát thì chọn "Theo máy". Chương trình cũng không dùng chế độ chạy không giới hạn của chip.
+- **Khi nóng:** từ 88 °C trở lên trong 3 giây, hoặc không đọc được nhiệt độ CPU, cả hai quạt chạy mức 7 ở mọi chế độ.
+- **Trả lại như cũ:** quạt về chế độ tự động của máy khi bạn chọn "Theo máy", khi dừng chỉnh quạt, và khi worker bị lỗi hoặc treo. Nếu cả hai tiến trình bị tắt ngang cùng lúc, quạt giữ mức cuối: hãy bật lại chỉnh quạt hoặc khởi động lại máy.
+- **Máy không làm theo** thì sau ba lần chương trình thôi và trả quạt cho máy.
+- Windows cũng nói chuyện với chip này cùng lúc và không chờ chương trình. Chương trình đọc lại mọi thứ đã ghi và thử lại khi lỗi, nhưng không loại trừ được hẳn việc đọc hoặc ghi bị chen ngang.
+
+Hãy báo kết quả, tốt hay xấu, trong mục Issues, kèm các dòng cuối của `quat.log`.
+
 ## Quy tắc an toàn
 
 Các quy tắc này được viết sẵn trong chương trình. Chúng không thay thế việc bạn tự kiểm tra.
@@ -145,6 +168,7 @@ Các dòng được ghi là đã thử được kiểm tra trên máy thật. C�
 | Nhiệt độ RAM DDR4 | Chưa thử |
 | Quạt laptop MSI Cyborg 14 và Creator M14 | Thử nghiệm. Một chủ máy Cyborg 14 báo là chạy được, tác giả chưa kiểm tra |
 | Quạt laptop Lenovo IdeaPad Gaming 3 | Thử nghiệm. Chưa thử trên laptop thật |
+| Quạt laptop Lenovo ThinkPad P1 Gen 2 | Thử nghiệm. Chưa thử trên laptop thật |
 | Laptop khác | Chưa thử. Không chỉnh được quạt |
 | Windows 10 | Chưa thử |
 
@@ -155,7 +179,7 @@ Nếu máy của bạn nằm trong nhóm "chưa thử", chương trình có th�
 ## Những việc chương trình không làm được
 
 - Quạt card đồ họa (từ bản 0.4.0): mở thẻ "Quạt VGA" để chọn chế độ. Mặc định là "Theo card": driver tự chỉnh, chương trình không đụng vào. Ở chế độ khác, quạt không chạy dưới 40% và chạy 100% khi card từ 85 °C. Card không làm theo thì chương trình trả quạt cho driver. Mới thử thật trên AMD Radeon RX 580. Từ bản 0.7.0 chương trình nạp `atiadlxx.dll` từ thư mục của driver đang chạy (DriverStore), không được mới dùng bản trong System32 (bản này có thể còn sót từ driver khác và không đọc được gì). Card AMD RX 5000 trở lên, NVIDIA và Intel hiện chỉ xem được, chưa chỉnh được.
-- Không chỉnh được quạt laptop, trừ các chế độ thử nghiệm cho hai dòng máy MSI và Lenovo IdeaPad Gaming 3. Xem hai mục về quạt laptop ở trên.
+- Không chỉnh được quạt laptop, trừ các chế độ thử nghiệm cho hai dòng máy MSI, Lenovo IdeaPad Gaming 3 và ThinkPad P1 Gen 2. Xem các mục về quạt laptop ở trên.
 - Không báo được cổng USB, vì Windows không cho biết thiết bị USB cắm ở lỗ nào.
 - Chương trình chỉ chỉnh một cổng: cổng dùng làm quạt CPU. Các cổng khác chỉ được hiện tốc độ, nếu chip có báo.
 

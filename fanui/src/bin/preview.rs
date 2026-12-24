@@ -6,7 +6,7 @@
 //! Trên thẻ VGA, edit=1 và knob là của đường quạt VGA.
 //! Giả làm máy khác: board (tên main), ram=8,0,8,0 (GB từng khe), nvme sata pcie (số ổ, số khe), cores, state (on pick test bad none), floor, fans (số cổng).
 use fanui::devices::{Bus, Devices, Disk, Ram, Slot, SsdHealth};
-use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, VGA};
+use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, THINKPAD, VGA};
 use fanui::layout::Machine;
 use fanui::model::DEVS;
 use fanui::ports::{self, Display, Jack, JackKind, Net, Ports};
@@ -95,7 +95,7 @@ fn ui<'a>(path: &str, get: &impl Fn(&str) -> Option<&'a str>, num: &impl Fn(&str
     let plug: Vec<f32> = get("plug").map_or(vec![], |s| s.split(',').map(|v| v.parse().expect("plug=1,0")).collect());
     let plugged = std::array::from_fn::<_, DEVS, _>(|i| plug.get(i).copied().unwrap_or(machine.rows.get(i).is_some_and(|r| r.filled) as i32 as f32));
     let (art, spots) = scene::Art::new(&devices, &machine);
-    let mut fans = [FanSet::new(CPU, num("mode", 2.0) as usize), FanSet::new(VGA, KINDS[VGA].mode_index(gmode)), FanSet::new(LAPTOP, KINDS[LAPTOP].mode_index(get("lmode").unwrap_or("may")))];
+    let mut fans = [FanSet::new(CPU, num("mode", 2.0) as usize), FanSet::new(VGA, KINDS[VGA].mode_index(gmode)), FanSet::new(LAPTOP, KINDS[LAPTOP].mode_index(get("lmode").unwrap_or("may"))), FanSet::new(THINKPAD, KINDS[THINKPAD].mode_index(get("lmode").unwrap_or("may")))];
     fans[CPU].floor = num("floor", 60.0);
     fans[CPU].reset(CPU);
     fans[VGA].floor = num("gfloor", 40.0);
@@ -103,7 +103,7 @@ fn ui<'a>(path: &str, get: &impl Fn(&str) -> Option<&'a str>, num: &impl Fn(&str
     fans[VGA].wait = num("gwait", 0.0) as u32;
     let state = scene::State {
         status: get("stopped").is_none().then_some(status),
-        live: sys.read(), health, info, devices, machine, lenovo: get("lenovo").is_some(), spots, io: io.into(), fans, tab: if get("tab") == Some("vga") { VGA } else { CPU }, busy: false,
+        live: sys.read(), health, info, devices, machine, lenovo: get("lenovo").is_some(), thinkpad: get("thinkpad").is_some(), spots, io: io.into(), fans, tab: if get("tab") == Some("vga") { VGA } else { CPU }, busy: false,
         yaw: num("yaw", view.1), pitch: num("pitch", view.2), spin: num("spin", view.3), disc: false, zoom: num("zoom", 1.0), lid: num("lid", view.4), rotor: num("rotor", 0.0), blur: fanui::spin::rate(num("rpm", 0.0)) * fanui::spin::SHUTTER,
         plugged, looks, shown: num("shown", 0.0) as usize, hot: get("hot").map(|s| { let i = s[1..].parse().expect("hot"); if s.starts_with('d') { scene::Hot::Dev(i) } else { scene::Hot::Port(i) } }),
         editing: get("edit").is_some(), knob: get("knob").map(|s| s.parse().expect("knob")),

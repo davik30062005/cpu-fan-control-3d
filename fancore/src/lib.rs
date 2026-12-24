@@ -10,6 +10,7 @@ mod msiwmi;
 pub mod pilot;
 pub mod smbus;
 pub mod superio;
+pub mod thinkpad;
 
 /// Một điểm của đường quạt: nhiệt độ (°C), mức quạt (%).
 pub type Point = (f32, f32);
@@ -23,6 +24,9 @@ pub const CUSTOM_GAP: f32 = 2.0;
 pub const MIN_DUTY: f32 = 60.0;
 /// Quạt có báo tốc độ được chạy chậm tới mức này (%): nó mà đứng thì app thấy ngay và cho chạy 100%.
 pub const LOW_DUTY: f32 = 30.0;
+
+/// Mức thấp nhất của quạt ThinkPad (%), ứng với mức 1 trên 7; quạt laptop không bao giờ bị tắt.
+pub const LAPTOP_FLOOR: f32 = LOW_DUTY;
 
 /// Quạt VGA không bao giờ bị đặt dưới mức này (%), kể cả khi driver cho thấp hơn.
 pub const GPU_FLOOR: f32 = 40.0;
@@ -174,6 +178,21 @@ impl Config {
             sensor_timeout: 3.0,
         }
     }
+
+    /// Chế độ quạt ThinkPad. `None` là để máy tự chỉnh ("may", tên lạ hoặc rỗng).
+    pub fn laptop(name: &str) -> Option<Self> {
+        let curve: &[Point] = match name.trim() {
+            "em" => &[(55.0, 30.0), (65.0, 42.0), (75.0, 60.0), (82.0, 80.0), (88.0, 100.0)],
+            "chuan" => &[(45.0, 30.0), (55.0, 45.0), (65.0, 60.0), (75.0, 80.0), (85.0, 100.0)],
+            "mat" => &[(40.0, 42.0), (50.0, 60.0), (60.0, 77.0), (70.0, 90.0), (80.0, 100.0)],
+            "toida" => &[(0.0, 100.0)],
+            "tuychinh" => return Some(Self::laptop_custom(&custom_default(LAPTOP_FLOOR))),
+            _ => return None,
+        };
+        Some(Self { curve: curve.to_vec(), min_duty: LAPTOP_FLOOR, ..Self::cpu_7800x3d() })
+    }
+    /// Đường tùy chỉnh của ThinkPad; điểm (88 °C, 100%) được thêm sẵn.
+    pub fn laptop_custom(c: &Curve) -> Self { Self::custom(c, LAPTOP_FLOOR) }
 
     pub fn validate(&self) -> Result<(), String> {
         if self.curve.is_empty() {

@@ -12,6 +12,7 @@
 //! Tiến trình chính canh tiến trình con `worker`. Con chết hoặc treo thì trả quạt về BIOS.
 //! Quạt VGA mặc định do driver tự chỉnh; chỉ khi người dùng chọn chế độ khác (file `<log>.gmode`) app mới ghi vào card.
 //! Laptop MSI và Lenovo đã biết: đổi chế độ có sẵn của máy theo file `<log>.lmode`; mặc định không ghi gì.
+//! ThinkPad P1 Gen 2: đặt mức quạt theo nhiệt độ, đường tùy chỉnh ở file `<log>.lcurve`.
 //! Mọi lệnh tới card chạy ở luồng riêng, để driver VGA chậm hay treo không làm trễ quạt CPU.
 #![windows_subsystem = "windows"]
 use fancore::pilot::{chosen, tested, Floor, Trial, Verdict};
@@ -257,7 +258,7 @@ fn watch_laptop(log: Log) -> Option<LaptopThread> {
     let (finished, done) = channel();
     let (ready, first) = channel();
     std::thread::spawn(move || {
-        let mode_file = format!("{}.lmode", log.0);
+        let (mode_file, curve_file) = (format!("{}.lmode", log.0), format!("{}.lcurve", log.0));
         let memory = LaptopMemory::new();
         let mut fan = LaptopFan::new(&memory);
         if fan.holding() { log.line("worker: lần trước chưa trả quạt laptop, trả ngay") }
@@ -275,6 +276,7 @@ fn watch_laptop(log: Log) -> Option<LaptopThread> {
             let dt = (now - last).as_secs_f32();
             last = now;
             let saved = std::fs::metadata(&mode_file).and_then(|m| m.modified()).ok();
+            if let Some(l) = &laptop { l.set_curve(&read_small(&curve_file)) }
             let report = fan.step(dt, laptop.as_ref().map(|l| l as &dyn msi::Panel), &read_small(&mode_file), saved, &memory);
             for n in fan.notes() { log.line(&format!("worker: {n}")) }
             let rpm = laptop.as_ref().map_or(f32::NAN, |l| l.rpm());

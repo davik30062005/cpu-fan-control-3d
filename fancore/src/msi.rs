@@ -140,6 +140,14 @@ pub trait Panel {
     fn known(&self, s: Setting) -> bool;
     /// Không đọc được nhiệt độ thì có phải bỏ chế độ êm không.
     fn needs_temp(&self) -> bool { true }
+    /// Các chế độ của máy này; tên khác coi như "may".
+    fn modes(&self) -> &'static [&'static str] { &LAPTOP_MODES }
+    /// Máy có tự lo lúc nóng trong mọi chế độ không; có thì không cần tạm bỏ chế độ êm.
+    fn guards_heat(&self) -> bool { false }
+    /// Trạng thái để trả lại khi thôi chỉnh. Không hiểu trạng thái gốc thì về tự động.
+    fn home(&self, original: Setting) -> Setting { if self.known(original) { original } else { self.want("em", true) } }
+    /// Gọi mỗi bước, trước `want`: cho máy mà mức quạt đổi theo nhiệt độ.
+    fn tick(&self, _mode: &'static str, _dt: f32, _temp: Option<f32>) {}
 }
 impl<T: Ec> Panel for T {
     fn temp(&self) -> Option<f32> { self.get(CPU_TEMP).ok().filter(|t| (1..=110).contains(t)).map(f32::from) }
@@ -195,13 +203,14 @@ impl LaptopFan {
         let name = wanted.trim();
         // File trống (đang ghi dở) thì giữ chế độ đang dùng; trống hoặc lạ từ đầu là để máy tự lo.
         if !name.is_empty() || self.mode.is_empty() {
-            let new = LAPTOP_MODES.iter().find(|m| **m == name).copied().unwrap_or("may");
+            let new = ec.map_or(&LAPTOP_MODES[..], |e| e.modes()).iter().find(|m| **m == name).copied().unwrap_or("may");
             if new != self.mode { (self.mode, self.misses, self.calm, self.hot, self.heat_for) = (new, 0, 0.0, false, 0.0) }
         }
         if self.bad.is_some_and(|at| at != saved) { (self.bad, self.misses) = (None, 0) }
         let Some(ec) = ec else { return Report { mode: self.mode, state: "none", temp: f32::NAN } };
         let temp = ec.temp();
-        if self.mode == "em" { self.watch_heat(dt, temp, ec.needs_temp()) }
+        ec.tick(self.mode, dt, temp);
+        if self.mode == "em" && !ec.guards_heat() { self.watch_heat(dt, temp, ec.needs_temp()) }
         if !self.restore && self.mode != "may" && self.bad.is_none() {
             if let Err(e) = self.drive(dt, ec, memory) {
                 self.notes.push(format!("quạt laptop: {e}"));
@@ -254,8 +263,7 @@ impl LaptopFan {
     fn give_back(&mut self, ec: &dyn Panel, memory: &dyn Memory) -> bool {
         self.applied = None;
         let Some(original) = self.original else { self.release_fails = 0; return true };
-        // File nhớ hỏng: về chế độ tự động của máy.
-        let original = if ec.known(original) { original } else { ec.want("em", true) };
+        let original = ec.home(original);
         let r = ec.now().and_then(|now| if now == original { Ok(true) } else { ec.put(now, original).map(|_| false) });
         match r {
             Ok(true) if memory.save(None) => {
