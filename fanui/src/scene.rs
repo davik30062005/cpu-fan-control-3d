@@ -2,7 +2,7 @@
 //! Mọi vị trí tính bằng điểm ảnh logic trong khung `SIZE`.
 use crate::board::{self, mm, PLATE_LIFT, SOCKETS};
 use crate::devices::{Devices, SsdHealth};
-use crate::fans::{laptop_ready, vga_ready, FanSet, CPU, KINDS, LAPTOP};
+use crate::fans::{laptop_ready, vga_ready, FanSet, CPU, KINDS, LAPTOP, THINKPAD, THINKPAD_VGA};
 use crate::generic::{self, Spots};
 use crate::icons::{self, Icon};
 use crate::io::{self, Plug};
@@ -94,6 +94,9 @@ pub const MODES: [(&str, &str, Icon); 6] = [("tudong", "Tự động", Icon::Aut
 pub const GPU_VIEW_MODES: [(&str, &str, Icon); 6] = [("card", "Theo card", Icon::Auto), ("em", "Êm", Icon::Quiet), ("chuan", "Chuẩn", Icon::Standard), ("mat", "Mát", Icon::Cool), ("toida", "Tối đa", Icon::Full), ("tuychinh", "Tùy chỉnh", Icon::Custom)];
 /// Các chế độ của laptop MSI, tên trong file `.lmode`. Ô không có tên thì không hiện.
 pub const LAPTOP_VIEW_MODES: [(&str, &str, Icon); 6] = [("may", "Theo máy", Icon::Auto), ("em", "Êm", Icon::Quiet), ("toida", "Tối đa", Icon::Full), ("", "", Icon::Auto), ("", "", Icon::Auto), ("", "", Icon::Auto)];
+/// Các chế độ của ThinkPad: app tự đặt mức quạt theo nhiệt độ.
+pub const THINKPAD_VIEW_MODES: [(&str, &str, Icon); 6] = [("may", "Theo máy", Icon::Auto), ("em", "Êm", Icon::Quiet), ("chuan", "Chuẩn", Icon::Standard), ("mat", "Mát", Icon::Cool), ("toida", "Tối đa", Icon::Full), ("tuychinh", "Tùy chỉnh", Icon::Custom)];
+pub const THINKPAD_VGA_MODES: [(&str, &str, Icon); 6] = { let mut m = THINKPAD_VIEW_MODES; m[0].1 = "Như CPU"; m };
 /// Thứ đang được trỏ vào: một dòng của danh sách RAM, SSD, hoặc một cổng quạt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hot { Dev(usize), Port(usize) }
@@ -120,11 +123,13 @@ pub struct State {
     pub machine: Machine,
     /// Laptop Lenovo app biết chỉnh: chế độ thứ ba là hiệu năng, không phải quạt tối đa.
     pub lenovo: bool,
+    /// ThinkPad app biết chỉnh: có đủ sáu chế độ và đường quạt.
+    pub thinkpad: bool,
     /// Vị trí các thứ trên hình dự phòng; None là đang dùng ảnh main có sẵn.
     pub spots: Option<Spots>,
     pub io: Arc<Ports>,
     /// Chế độ, đường quạt, mức thấp nhất của quạt CPU và quạt VGA; thẻ đang xem là quạt nào.
-    pub fans: [FanSet; 3],
+    pub fans: [FanSet; 5],
     pub tab: usize,
     /// Đang chờ fand bật hoặc dừng.
     pub busy: bool,
@@ -253,13 +258,14 @@ impl State {
     pub fn fan(&self) -> &FanSet { &self.fans[self.which()] }
     pub fn custom(&self) -> bool { self.fan().custom(self.which()) }
     /// Loại quạt của một thẻ: trên laptop thì thẻ đầu là quạt của máy.
-    pub fn kind(&self, tab: usize) -> usize { if tab == CPU && self.machine.laptop { LAPTOP } else { tab } }
+    pub fn kind(&self, tab: usize) -> usize { if tab != CPU && self.machine.laptop && self.thinkpad { THINKPAD_VGA } else if tab == CPU && self.machine.laptop { if self.thinkpad { THINKPAD } else { LAPTOP } } else { tab } }
+    fn on_thinkpad(&self) -> bool { matches!(self.which(), THINKPAD | THINKPAD_VGA) }
     pub fn which(&self) -> usize { self.kind(self.tab) }
     /// Tên chế độ hiện ra.
     pub fn mode_name(&self, which: usize, i: usize) -> &'static str { if which == LAPTOP && self.lenovo && i == 2 { "Hiệu năng" } else { KINDS[which].modes[i].1 } }
     fn lap(&self) -> Lap { self.status.as_ref().map_or(Lap::None, |s| s.lap) }
     /// Sáu nút chế độ có bấm được không: quạt VGA chỉ chỉnh được khi fand đang chạy và card cho phép.
-    fn ready(&self) -> bool { match self.which() { CPU => true, LAPTOP => laptop_ready(self.status.as_ref()), _ => vga_ready(self.status.as_ref()) } }
+    fn ready(&self) -> bool { match self.which() { CPU => true, LAPTOP | THINKPAD | THINKPAD_VGA => laptop_ready(self.status.as_ref()), _ => vga_ready(self.status.as_ref()) } }
     pub fn enabled(&self, i: usize) -> bool { !(MODE..EDIT).contains(&i) || self.ready() }
     /// Ô chế độ được tô: không chỉnh được thì card đang tự lo, dù file có ghi gì.
     fn chosen(&self) -> usize { if self.ready() { self.fan().mode } else { 0 } }
@@ -749,6 +755,7 @@ impl State {
     }
     /// Nhiệt độ và mức quạt hiện giờ của quạt đang xem, nếu đọc được cả hai.
     fn now(&self) -> Option<(f32, f32)> {
+        if self.on_thinkpad() { return None }
         let (t, d) = if self.tab == CPU { let s = self.status.as_ref()?; (s.cpu, s.fan) } else { (self.live.gpu_temp, self.live.gpu_fan) };
         (t.is_finite() && d.is_finite()).then_some((t, d))
     }
@@ -760,7 +767,7 @@ impl State {
         let on_plot = |p: Point| on_plot(p, floor);
         let percent = |v: f32| value(v, 0, "%").replace(" %", "%");
         w.put([858.0, 134.0, 1496.0, 156.0], BODY, 0xC4C4C4, DT_LEFT, &match &self.status {
-            Some(s) => { let (t, d) = if self.tab == CPU { (s.cpu, s.fan) } else { (self.live.gpu_temp, self.live.gpu_fan) }; format!("{} đang {}, quạt đang chạy {}.", kind.name, value(t, 0, "°C"), percent(d)) }
+            Some(s) => { let (t, d) = if self.tab == CPU { (s.cpu, s.fan) } else { (self.live.gpu_temp, self.live.gpu_fan) }; let speed = if self.on_thinkpad() { let name = if self.tab == CPU { "Quạt laptop" } else { "Quạt VGA laptop" }; s.fans.iter().find(|f| f.name == name).map_or("--".into(), |f| format!("{:.0} vòng/phút", f.rpm)) } else { percent(d) }; format!("{} đang {}, quạt đang chạy {speed}.", kind.name, value(t, 0, "°C")) }
             None => "App đang dừng. Bật chỉnh quạt để dùng đường này.".into(),
         });
         for t in (40..=90).step_by(10) { let x = on_plot((t as f32, 0.0)).0; w.put([x - 30.0, PLOT[3] + 3.0, x + 30.0, PLOT[3] + 23.0], SMALL, MUTED, DT_CENTER, &format!("{t} °C")) }
@@ -823,6 +830,20 @@ impl State {
         let name = KINDS[self.which()].modes[fan.mode].0;
         // Câu "70 °C quạt chạy bao nhiêu" lấy từ đúng đường quạt fand sẽ dùng.
         let curve = |who: &str, lead: &str| fan.config(self.which()).map_or(String::new(), |c| format!("{lead}{who} 70 °C quạt chạy {:.0}%, 80 °C chạy {:.0}%. Từ {:.0} °C trở lên chạy 100%.", c.duty_at(70.0), c.duty_at(80.0), c.critical_temp));
+        if self.on_thinkpad() {
+            let vga = self.which() == THINKPAD_VGA;
+            return match (self.status.is_some(), self.lap()) {
+                (false, _) => (MUTED, "Hãy bấm Bật chỉnh quạt trước, rồi mới chọn được chế độ.".into()),
+                (_, Lap::None) => (HOT, "Chưa nói chuyện được với chip quạt của ThinkPad, máy vẫn tự chỉnh. App tự thử lại mỗi 30 giây.".into()),
+                (_, Lap::Bad) if fan.wait == 0 => (HOT, "Máy không làm theo, có thể phần mềm quạt khác đang chỉnh. Đóng nó rồi chọn lại.".into()),
+                _ => (MUTED, match name {
+                    "may" if vga => "Quạt VGA chạy giống quạt CPU: cùng mức, hoặc cùng để máy tự chỉnh.".into(),
+                    "may" => "Máy tự chỉnh quạt này.".into(),
+                    "toida" => "Quạt này luôn chạy mức 7, mức cao nhất. Rất ồn.".into(),
+                    _ => curve("Máy", ""),
+                }),
+            };
+        }
         if self.which() == LAPTOP {
             return match (self.status.is_some(), self.lap()) {
                 (false, _) => (MUTED, "Hãy bấm Bật chỉnh quạt trước, rồi mới chọn được chế độ.".into()),
@@ -1028,13 +1049,13 @@ mod tests {
         let n = f32::NAN;
         let status = gpu.map(|gpu| Status {
             cpu: 60.0, fan: 62.0, mode: "Normal".into(), system: n, vrm: n, chipset: n, chipset_rpm: n, pump_rpm: n, sysfan_rpm: n, v12: n, v5: n, v33: n, vcore: n,
-            profile: "chuan".into(), socket: n, pcie: n, ccd: n, ram: vec![], fans: vec![], channel: None, floor: 60.0, chip: String::new(), duty: Duty::On, lap_mode: String::new(), lap: Lap::None,
+            profile: "chuan".into(), socket: n, pcie: n, ccd: n, ram: vec![], fans: vec![], channel: None, floor: 60.0, chip: String::new(), duty: Duty::On, lap_mode: String::new(), lap: Lap::None, lap2_mode: String::new(),
             gpu_mode: "tuychinh".into(), gpu_floor: 40.0, gpu,
         });
         State {
             status, live: Live { cpu_mhz: n, cores: vec![], cpu_load: n, ram: n, disk: n, gpu_mhz: n, vram_mhz: n, gpu_load: n, gpu_temp: 62.0, gpu_fan: 45.0 },
-            health: vec![], info: Info::default(), machine: Machine::new("", &devices), lenovo: false, devices, spots: None, io: Default::default(),
-            fans: [FanSet::new(CPU, 2), FanSet::new(VGA, 5), FanSet::new(LAPTOP, 0)], tab: VGA, busy: false, yaw: 0.0, pitch: 0.0, spin: 0.0, disc: false, zoom: 1.0, lid: 0.0, rotor: 0.0, blur: 0.0,
+            health: vec![], info: Info::default(), machine: Machine::new("", &devices), lenovo: false, thinkpad: false, devices, spots: None, io: Default::default(),
+            fans: [FanSet::new(CPU, 2), FanSet::new(VGA, 5), FanSet::new(LAPTOP, 0), FanSet::new(THINKPAD, 0), FanSet::new(THINKPAD_VGA, 0)], tab: VGA, busy: false, yaw: 0.0, pitch: 0.0, spin: 0.0, disc: false, zoom: 1.0, lid: 0.0, rotor: 0.0, blur: 0.0,
             plugged: [0.0; DEVS], looks: [Look::default(); COUNT], shown: 0, hot: None, editing: false, knob: None,
         }
     }
@@ -1065,6 +1086,21 @@ mod tests {
             assert_eq!((s.mode_name(LAPTOP, 1), s.mode_name(LAPTOP, 2), s.mode_name(CPU, 2)), ("Êm", "Hiệu năng", "Chuẩn"));
             s.tab = VGA;
             assert!((MODE..EDIT).all(|i| s.has_control(i)));
+        }
+    }
+    #[test]
+    fn thinkpad_has_all_modes_and_a_curve() {
+        for (lap, on) in [(Lap::None, false), (Lap::Own, true), (Lap::On, true), (Lap::Bad, true)] {
+            let mut s = state(Some(Gpu::None));
+            (s.machine.laptop, s.thinkpad, s.tab) = (true, true, CPU);
+            if let Some(t) = &mut s.status { t.lap = lap }
+            s.fans[THINKPAD].mode = 5;
+            assert!((MODE..EDIT).all(|i| s.has_control(i) && s.enabled(i) == on) && s.has_control(EDIT) == on, "{lap:?}");
+            assert_eq!((s.mode_name(THINKPAD, 2), s.fan().floor), ("Chuẩn", 30.0));
+            s.tab = VGA;
+            assert!((MODE..EDIT).all(|i| s.has_control(i) && s.enabled(i) == on) && s.which() == THINKPAD_VGA && s.mode_name(s.which(), 0) == "Như CPU");
+            s.tab = CPU;
+            if lap == Lap::On { assert!(s.explain().1.contains("88 °C"), "{}", s.explain().1) }
         }
     }
     #[test]

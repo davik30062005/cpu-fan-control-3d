@@ -157,6 +157,30 @@ On an IdeaPad Gaming 3 the "Quạt laptop" tab switches between the same modes a
 
 Please report your result, good or bad, in an issue, with the last lines of `quat.log`.
 
+## Lenovo ThinkPad P1 Gen 2 fan (experimental)
+
+**Status: one owner reports that both fans follow the app. Hot, crash and sleep behaviour is not tested on a real laptop.** New after version 0.7.0.
+
+On a ThinkPad P1 Gen 2 (and the X1 Extreme Gen 2, which has the same BIOS family) the "Quạt CPU" and "Quạt VGA" tabs each have six modes. The program sets a level from 1 to 7 for each fan. Both fans use the hotter of the CPU and the graphics card, because they cool both.
+
+| Mode | What it does |
+|---|---|
+| Theo máy (CPU fan, the default) | The laptop controls this fan. With "Như CPU" for the other fan, the program writes nothing. |
+| Như CPU (graphics card fan, the default) | Does the same as the CPU fan. |
+| Êm, Chuẩn, Mát (quiet, standard, cool) | Built-in curves, from quiet to cool. |
+| Tối đa (maximum) | Always level 7. Very loud. |
+| Tùy chỉnh (custom) | A curve that you draw. 30% is level 1 and 100% is level 7. |
+
+- **Which laptops:** only a ThinkPad whose BIOS version starts with `N2O`.
+- **PawnIO is needed.** Close other fan programs such as TPFanControl first.
+- **The fans are never turned off by the program.** Level 0 is not used. To let the fans stop when the laptop is cool, choose "Theo máy". The unlimited full-speed mode of the chip is not used either.
+- **Hot:** at 88 °C or more for 3 seconds, or when the CPU temperature cannot be read, every fan that the program controls goes to level 7.
+- **Hand-back:** the fans go back to the automatic control of the laptop when you choose "Theo máy", when fan control stops, and after a crash or freeze of the worker. If both processes are force-killed, the fans keep their last level: start fan control again or restart the laptop.
+- **If the laptop does not follow,** the program gives up after three tries and gives the fans back.
+- Windows talks to the same chip at the same time and cannot be made to wait. The program reads every setting back and repeats failed steps, but it cannot rule out a disturbed read or write.
+
+Please report your result, good or bad, in an issue, with the last lines of `quat.log`.
+
 ## Safety rules
 
 These rules are built into the program. They do not replace your own checks.
@@ -188,6 +212,7 @@ The rows marked as tested were checked on a real computer. Everything else is wr
 | DDR4 memory temperature | Not tested |
 | MSI Cyborg 14 and Creator M14 laptop fan | Experimental. One Cyborg 14 owner reports that it works. Not checked by the author |
 | Lenovo IdeaPad Gaming 3 laptop fan | Experimental. Not tested on a real laptop |
+| Lenovo ThinkPad P1 Gen 2 laptop fans | Experimental. One owner reports that both fans work |
 | Other laptops | Not tested. No fan control |
 | Windows 10 | Not tested |
 
@@ -198,7 +223,7 @@ If your computer is in the "not tested" group, the program may show wrong number
 ## What it cannot do
 
 - The graphics card fan is changed only in a mode other than Driver, and only on cards that the program can set. See "Graphics card fan".
-- Laptop fans cannot be set, except the experimental modes for two MSI laptops and the Lenovo IdeaPad Gaming 3. See the two laptop sections above.
+- Laptop fans cannot be set, except the experimental modes for two MSI laptops, the Lenovo IdeaPad Gaming 3 and the ThinkPad P1 Gen 2. See the laptop sections above.
 - USB sockets are not reported, because Windows does not say which socket a USB device is in.
 - It changes only one motherboard port: the one used as the CPU fan. For the other ports it only shows the speed, where the chip reports it.
 

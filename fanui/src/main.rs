@@ -5,7 +5,7 @@
 //! Không ghi đường dẫn thì dùng fand.exe nằm cạnh fanui.exe
 //! và thư mục %LOCALAPPDATA%\CpuFanControl3D.
 #![windows_subsystem = "windows"]
-use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, VGA};
+use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, THINKPAD, THINKPAD_VGA, VGA};
 use fanui::layout::Machine;
 use fanui::model::{BG, DEVS};
 use fanui::raster::P;
@@ -289,7 +289,7 @@ unsafe fn alert(h: HWND, s: &str) { MessageBoxW(h, wide(s).as_ptr(), wide("Chỉ
 unsafe fn toggle_power(h: HWND) {
     let on = with(|a| a.s.status.is_some()).unwrap_or(false);
     // Laptop đã biết có đường đọc và chỉnh quạt riêng, không cần PawnIO.
-    if !on && !fancore::hw::pawnio_dll().exists() && !fancore::lenovo::known_laptop() {
+    if !on && !fancore::hw::pawnio_dll().exists() && !fancore::lenovo::needs_no_pawnio() {
         return alert(h, "Máy này chưa cài PawnIO, driver để đọc cảm biến và chỉnh quạt.\n\nHãy tải bản cài ở pawnio.eu, cài xong rồi bấm bật lại.");
     }
     let Some((button, exe, args)) = with(|a| {
@@ -362,10 +362,12 @@ fn mode_label(tab: usize, i: usize) -> String {
 }
 unsafe fn choose_mode(h: HWND, i: usize) {
     // Lần đầu đổi chế độ của laptop thì hỏi chủ máy.
-    let ask = with(|a| (a.s.which() == LAPTOP && i > 0 && a.s.enabled(MODE + i)).then(|| (format!("{}.lok", a.log), a.s.lenovo))).flatten();
-    if let Some((ok, lenovo)) = ask.filter(|p| !std::path::Path::new(&p.0).exists()) {
+    let ask = with(|a| (matches!(a.s.which(), LAPTOP | THINKPAD | THINKPAD_VGA) && i > 0 && a.s.enabled(MODE + i)).then(|| (format!("{}.lok", a.log), a.s.lenovo, a.s.thinkpad))).flatten();
+    if let Some((ok, lenovo, thinkpad)) = ask.filter(|p| !std::path::Path::new(&p.0).exists()) {
         let (maker, tool) = if lenovo { ("Lenovo", "Lenovo Vantage") } else { ("MSI", "MSI Center") };
-        let text = &format!("Chỉnh quạt laptop {maker} là tính năng thử nghiệm, chưa được thử trên nhiều máy.\n\nApp chỉ đổi giữa các chế độ có sẵn của {maker} và trả lại như cũ khi dừng. Hãy đóng {tool} trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?");
+        let text = &if thinkpad {
+            "Chỉnh quạt ThinkPad là tính năng thử nghiệm, mới được thử trên một máy.\n\nApp đặt mức quạt (1 đến 7) thẳng vào chip điều khiển của máy và trả về tự động khi dừng. Hãy tắt phần mềm quạt khác như TPFanControl trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?".to_string()
+        } else { format!("Chỉnh quạt laptop {maker} là tính năng thử nghiệm, chưa được thử trên nhiều máy.\n\nApp chỉ đổi giữa các chế độ có sẵn của {maker} và trả lại như cũ khi dừng. Hãy đóng {tool} trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?") };
         if MessageBoxW(h, wide(text).as_ptr(), wide("Chỉnh quạt laptop").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES { return }
         let _ = std::fs::write(&ok, "1");
     }
@@ -397,7 +399,7 @@ unsafe fn save_curve(h: HWND, tab: usize) {
 /// Phím mũi tên trên một điểm của đường quạt: đổi 1 °C hoặc 1%.
 unsafe fn nudge(h: HWND, i: usize, key: usize) {
     let (t, d) = match key as u16 { VK_LEFT => (-1.0, 0.0), VK_RIGHT => (1.0, 0.0), VK_UP => (0.0, 1.0), VK_DOWN => (0.0, -1.0), _ => return };
-    let tab = with(|a| { let tab = a.s.tab; let p = a.s.fans[tab].curve[i]; a.s.fans[tab].move_point(tab, i, (p.0 + t, p.1 + d)); tab });
+    let tab = with(|a| { let tab = a.s.which(); let p = a.s.fans[tab].curve[i]; a.s.fans[tab].move_point(tab, i, (p.0 + t, p.1 + d)); tab });
     if let Some(tab) = tab { save_curve(h, tab) }
 }
 /// Các điểm là nút thật để dùng được bằng bàn phím, nhưng chuột thì đi xuyên qua tới cửa sổ chính.
@@ -500,7 +502,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_DRAWITEM => { button_changed(h, &*(l as *const DRAWITEMSTRUCT)); return 1 }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if knob(point(l)).is_some() => {
             let i = knob(point(l)).unwrap_or(0);
-            let b = with(|a| { a.grab = Some(Grab { tab: a.s.tab, i, curve: a.s.fan().curve, start: a.logic(point(l)), moved: false }); a.s.knob = Some(i); a.buttons[POINT + i] });
+            let b = with(|a| { a.grab = Some(Grab { tab: a.s.which(), i, curve: a.s.fan().curve, start: a.logic(point(l)), moved: false }); a.s.knob = Some(i); a.buttons[POINT + i] });
             if let Some(b) = b { SetFocus(b); }
             SetCapture(h);
             redraw(h, RIGHT_AREA, 0.0);
@@ -585,7 +587,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 i if i < POWER => toggle_device(h, i - DEVICE),
                 POWER => toggle_power(h),
                 EDIT => toggle_editor(h),
-                RESET => { if let Some(tab) = with(|a| { let tab = a.s.tab; a.s.fans[tab].reset(tab); tab }) { save_curve(h, tab) } }
+                RESET => { if let Some(tab) = with(|a| { let tab = a.s.which(); a.s.fans[tab].reset(tab); tab }) { save_curve(h, tab) } }
                 PICK => pick_fan(h),
                 i if i < EDIT => choose_mode(h, i - MODE),
                 i if i >= TAB => switch_tab(h, i - TAB),
@@ -665,12 +667,13 @@ fn main() {
         let (devices, info) = (devices::read(), system::info());
         let machine = Machine::new(&info.board, &devices);
         let want = std::array::from_fn(|i| machine.rows.get(i).is_some_and(|r| r.filled));
-        let fans = [CPU, VGA, LAPTOP].map(|i| FanSet::load(i, &log, status.as_ref()));
+        let fans = [CPU, VGA, LAPTOP, THINKPAD, THINKPAD_VGA].map(|i| FanSet::load(i, &log, status.as_ref()));
         let mut names: Vec<String> = if machine.laptop { fanui::laptop::ANGLES.iter().map(|a| a.0).chain(LIDS.map(|l| l.0)).map(String::from).collect() }
             else { ANGLES.iter().map(|a| a.0).chain(["Hiện nhiệt độ trên main", "Hiện tên các cổng trên main"]).map(String::from).collect() };
         names.extend((0..DEVS).map(|i| machine.rows.get(i).map_or(String::new(), |r| format!("{}: cắm hoặc rút trên hình", r.name))));
         names.push("Bật hoặc dừng chỉnh quạt".into());
-        let first = if machine.laptop { LAPTOP } else { CPU };
+        let thinkpad = fancore::thinkpad::thinkpad();
+        let first = if !machine.laptop { CPU } else if thinkpad { THINKPAD } else { LAPTOP };
         names.extend((0..6).map(|i| mode_label(first, i)));
         names.extend(["Mở hoặc đóng bảng sửa đường quạt", "Đưa đường quạt về mặc định", "Chọn quạt CPU"].map(String::from));
         names.extend((1..=5).map(|i| format!("Điểm {i} của đường quạt")));
@@ -681,7 +684,7 @@ fn main() {
         for (after, b) in [(POWER, TAB), (TAB, TAB + 1)] { SetWindowPos(buttons[b], buttons[after], 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
         let (art, spots) = Art::new(&devices, &machine);
         let mut s = State {
-            status, live: system.read(), health: devices::health(), info, devices, machine, lenovo: fancore::lenovo::lenovo_laptop(), spots, io: ports::latest(false), fans, tab: CPU, busy: false,
+            status, live: system.read(), health: devices::health(), info, devices, machine, lenovo: fancore::lenovo::lenovo_laptop(), thinkpad, spots, io: ports::latest(false), fans, tab: CPU, busy: false,
             yaw: 0.0, pitch: 0.0, spin: 0.0, disc: false, zoom: 1.0, lid: 0.0, rotor: 0.0, blur: 0.0, plugged: [0.0; DEVS], looks: [Look::default(); COUNT], shown: 0, hot: None,
             editing: false, knob: None,
         };

@@ -2,6 +2,7 @@
 //! Firmware của máy vẫn tự chỉnh quạt trong từng chế độ. Lệnh và giá trị: tài liệu công khai của nhân Linux và ArchWiki.
 use crate::msi::{self, smbios, Panel, Refused, Setting};
 use crate::msiwmi::{explain, Ask, Zone};
+use crate::thinkpad::{thinkpad, ThinkPad};
 
 const QUIET: u8 = 1;
 const BALANCED: u8 = 2;
@@ -13,7 +14,9 @@ fn supported(m: &msi::Machine) -> bool {
     m.maker.to_ascii_lowercase().starts_with("lenovo") && m.name.to_ascii_lowercase().contains("ideapad gaming 3") && msi::is_portable(m)
 }
 /// Laptop của một hãng mà app có đường điều khiển riêng.
-pub fn known_laptop() -> bool { msi::msi_laptop() || lenovo_laptop() }
+pub fn known_laptop() -> bool { needs_no_pawnio() || thinkpad() }
+/// Laptop đọc và chỉnh quạt qua Windows, không cần PawnIO. ThinkPad thì cần.
+pub fn needs_no_pawnio() -> bool { msi::msi_laptop() || lenovo_laptop() }
 
 /// Ba lệnh app cần từ máy.
 trait Modes {
@@ -75,19 +78,33 @@ impl Panel for Keys<'_> {
 }
 
 /// Laptop đã nhận dạng xong. Chỉ dùng trên luồng đã mở nó.
-pub enum Laptop { Msi(msi::Laptop), Lenovo(Lenovo) }
+pub enum Laptop { Msi(msi::Laptop), Lenovo(Lenovo), Think(ThinkPad) }
 impl Laptop {
-    pub fn open() -> Result<Laptop, Refused> { if lenovo_laptop() { Lenovo::open().map(Laptop::Lenovo) } else { msi::Laptop::open().map(Laptop::Msi) } }
-    pub fn name(&self) -> String { match self { Laptop::Msi(l) => format!("MSI, firmware {}", l.firmware), Laptop::Lenovo(l) => l.name.clone() } }
-    pub fn rpm(&self) -> f32 { match self { Laptop::Msi(l) => l.rpm(), Laptop::Lenovo(l) => l.rpm() } }
+    pub fn open() -> Result<Laptop, Refused> {
+        if thinkpad() { ThinkPad::open().map(Laptop::Think) } else if lenovo_laptop() { Lenovo::open().map(Laptop::Lenovo) } else { msi::Laptop::open().map(Laptop::Msi) }
+    }
+    pub fn name(&self) -> String { match self { Laptop::Msi(l) => format!("MSI, firmware {}", l.firmware), Laptop::Lenovo(l) => l.name.clone(), Laptop::Think(l) => l.name() } }
+    pub fn rpm(&self) -> f32 { match self { Laptop::Msi(l) => l.rpm(), Laptop::Lenovo(l) => l.rpm(), Laptop::Think(l) => l.rpm() } }
+    /// Quạt VGA chỉnh riêng được (ThinkPad): chế độ và vòng/phút của nó.
+    pub fn second(&self) -> Option<(&'static str, f32)> { match self { Laptop::Think(l) => Some((l.second_mode(), l.second_rpm())), _ => None } }
+    /// Chế độ để đưa cho `LaptopFan`, từ nội dung các file của hai quạt.
+    pub fn choose(&self, modes: [&str; 2], curves: [&str; 2]) -> String { match self { Laptop::Think(l) => l.choose(modes, curves).into(), _ => modes[0].into() } }
+}
+impl Laptop {
+    /// Làm một việc với đúng loại máy.
+    fn on<R>(&self, f: impl FnOnce(&dyn Panel) -> R) -> R { match self { Laptop::Msi(l) => f(l), Laptop::Lenovo(l) => f(&Keys(l)), Laptop::Think(l) => f(l) } }
 }
 impl Panel for Laptop {
-    fn temp(&self) -> Option<f32> { match self { Laptop::Msi(l) => l.temp(), Laptop::Lenovo(l) => Keys(l).temp() } }
-    fn now(&self) -> Result<Setting, String> { match self { Laptop::Msi(l) => l.now(), Laptop::Lenovo(l) => Keys(l).now() } }
-    fn put(&self, a: Setting, b: Setting) -> Result<(), String> { match self { Laptop::Msi(l) => l.put(a, b), Laptop::Lenovo(l) => Keys(l).put(a, b) } }
-    fn want(&self, m: &str, hot: bool) -> Setting { match self { Laptop::Msi(l) => l.want(m, hot), Laptop::Lenovo(l) => Keys(l).want(m, hot) } }
-    fn known(&self, s: Setting) -> bool { match self { Laptop::Msi(l) => l.known(s), Laptop::Lenovo(l) => Keys(l).known(s) } }
-    fn needs_temp(&self) -> bool { match self { Laptop::Msi(l) => l.needs_temp(), Laptop::Lenovo(l) => Keys(l).needs_temp() } }
+    fn temp(&self) -> Option<f32> { self.on(|p| p.temp()) }
+    fn now(&self) -> Result<Setting, String> { self.on(|p| p.now()) }
+    fn put(&self, a: Setting, b: Setting) -> Result<(), String> { self.on(|p| p.put(a, b)) }
+    fn want(&self, m: &str, hot: bool) -> Setting { self.on(|p| p.want(m, hot)) }
+    fn known(&self, s: Setting) -> bool { self.on(|p| p.known(s)) }
+    fn needs_temp(&self) -> bool { self.on(|p| p.needs_temp()) }
+    fn modes(&self) -> &'static [&'static str] { self.on(|p| p.modes()) }
+    fn guards_heat(&self) -> bool { self.on(|p| p.guards_heat()) }
+    fn home(&self, s: Setting) -> Setting { self.on(|p| p.home(s)) }
+    fn tick(&self, mode: &'static str, dt: f32, temp: Option<f32>) { self.on(|p| p.tick(mode, dt, temp)) }
 }
 
 #[cfg(test)]

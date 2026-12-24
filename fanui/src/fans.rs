@@ -1,5 +1,5 @@
 //! Hai quạt app chỉnh được, CPU và VGA: mọi chỗ khác nhau giữa chúng nằm ở đây, phần còn lại dùng chung.
-use crate::scene::{GPU_VIEW_MODES, LAPTOP_VIEW_MODES, MODES};
+use crate::scene::{GPU_VIEW_MODES, LAPTOP_VIEW_MODES, MODES, THINKPAD_VGA_MODES, THINKPAD_VIEW_MODES};
 use crate::icons::Icon;
 use crate::status::{Gpu, Laptop, Status};
 use fancore::{Config, Curve, Point};
@@ -8,6 +8,10 @@ pub const CPU: usize = 0;
 pub const VGA: usize = 1;
 /// Quạt laptop MSI: thay chỗ thẻ CPU khi app chạy trên laptop.
 pub const LAPTOP: usize = 2;
+/// Quạt ThinkPad: cùng chỗ và cùng file với `LAPTOP`, nhưng có đường quạt.
+pub const THINKPAD: usize = 3;
+/// Quạt VGA của ThinkPad: thay chỗ thẻ VGA.
+pub const THINKPAD_VGA: usize = 4;
 
 /// Phần không đổi của một quạt.
 pub struct Kind {
@@ -23,11 +27,13 @@ pub struct Kind {
     pub last: Point,
     floor: f32,
 }
-pub const KINDS: [Kind; 3] = [
+pub const KINDS: [Kind; 5] = [
     Kind { name: "CPU", modes: MODES, fallback: 2, mode_file: "mode", curve_file: "curve", temps: fancore::CUSTOM_TEMPS, last: (88.0, 100.0), floor: fancore::MIN_DUTY },
     Kind { name: "VGA", modes: GPU_VIEW_MODES, fallback: 0, mode_file: "gmode", curve_file: "gcurve", temps: fancore::GPU_TEMPS, last: fancore::GPU_LAST, floor: fancore::GPU_FLOOR },
     // Chỉ có chế độ sẵn của máy, không có đường quạt.
     Kind { name: "laptop", modes: LAPTOP_VIEW_MODES, fallback: 0, mode_file: "lmode", curve_file: "lcurve", temps: fancore::CUSTOM_TEMPS, last: (88.0, 100.0), floor: fancore::MIN_DUTY },
+    Kind { name: "CPU", modes: THINKPAD_VIEW_MODES, fallback: 0, mode_file: "lmode", curve_file: "lcurve", temps: fancore::CUSTOM_TEMPS, last: (88.0, 100.0), floor: fancore::LAPTOP_FLOOR },
+    Kind { name: "VGA", modes: THINKPAD_VGA_MODES, fallback: 0, mode_file: "l2mode", curve_file: "l2curve", temps: fancore::CUSTOM_TEMPS, last: (88.0, 100.0), floor: fancore::LAPTOP_FLOOR },
 ];
 
 impl Kind {
@@ -37,17 +43,17 @@ impl Kind {
     }
     /// Chế độ fand đang dùng theo nhật ký; None nếu nhật ký không nói.
     pub fn reported_mode(&self, s: &Status) -> Option<usize> {
-        let name = match self.name { "CPU" => &s.profile, "VGA" => &s.gpu_mode, _ => &s.lap_mode };
+        let name = match self.mode_file { "mode" => &s.profile, "gmode" => &s.gpu_mode, "l2mode" => &s.lap2_mode, _ => &s.lap_mode };
         self.modes.iter().position(|m| !name.is_empty() && m.0 == name)
     }
     /// Mức thấp nhất fand báo; None nếu nó không báo.
     pub fn reported_floor(&self, s: &Status) -> Option<f32> {
-        if self.name == "CPU" { return Some(s.floor) }
-        if self.name != "VGA" { return None }
+        if self.mode_file == "mode" { return Some(s.floor) }
+        if self.mode_file != "gmode" { return None }
         (s.gpu_floor > 0.0).then(|| s.gpu_floor.max(self.floor))
     }
     fn default_curve(&self, floor: f32) -> Curve {
-        if self.name == "CPU" { fancore::custom_default(floor) } else { above(fancore::GPU_CUSTOM_DEFAULT, floor) }
+        if self.mode_file != "gmode" { fancore::custom_default(floor) } else { above(fancore::GPU_CUSTOM_DEFAULT, floor) }
     }
     fn saved(&self, log: &str, floor: f32) -> Curve {
         std::fs::read_to_string(format!("{log}.{}", self.curve_file)).ok().and_then(|s| fancore::parse_curve_in(&s, self.temps)).unwrap_or(self.default_curve(floor))
@@ -118,6 +124,8 @@ impl FanSet {
         let name = KINDS[which].modes[self.mode].0;
         match (which, self.custom(which)) {
             (LAPTOP, _) => None,
+            (THINKPAD | THINKPAD_VGA, true) => Some(Config::laptop_custom(&self.curve)),
+            (THINKPAD | THINKPAD_VGA, false) => Config::laptop(name),
             (CPU, true) => Some(Config::custom(&self.curve, self.floor)),
             (CPU, false) => Some(Config::fitted(name, self.floor).1),
             (_, true) => Some(Config::gpu_custom(&self.curve, self.floor)),
@@ -181,6 +189,13 @@ mod tests {
     fn names_agree_with_fancore() {
         assert_eq!(KINDS[LAPTOP].modes[..3].iter().map(|m| m.0).collect::<Vec<_>>(), fancore::msi::LAPTOP_MODES);
         assert!(KINDS[LAPTOP].modes[3..].iter().all(|m| m.0.is_empty()) && KINDS[LAPTOP].mode_index("") == 0 && KINDS[LAPTOP].mode_index("chuan") == 0);
+        assert_eq!(KINDS[THINKPAD].modes.map(|m| m.0), fancore::thinkpad::THINKPAD_MODES);
+        assert_eq!(KINDS[THINKPAD_VGA].modes.map(|m| m.0), fancore::thinkpad::THINKPAD_MODES);
+        for (i, m) in KINDS[THINKPAD].modes.iter().enumerate() {
+            let f = FanSet::new(THINKPAD, i);
+            assert_eq!(f.config(THINKPAD).is_none(), m.0 == "may");
+            if let Some(c) = f.config(THINKPAD) { assert!(c.validate().is_ok() && c.duty_at(88.0) == 100.0 && c.duty_at(20.0) >= 30.0) }
+        }
         assert_eq!(KINDS[VGA].modes.map(|m| m.0), fancore::GPU_MODES);
         for (i, m) in KINDS[VGA].modes.iter().enumerate() {
             let f = FanSet::new(VGA, i);

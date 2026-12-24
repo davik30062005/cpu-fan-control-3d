@@ -21,19 +21,20 @@ The MPL-2.0 file-level terms apply to any part of these files that is a copy or 
 
 ## 2. PawnIO.Modules binaries (LGPL-2.1)
 
-Five compiled modules are in `fancore/pawnio/`. The program loads them through the PawnIO driver:
+Six compiled modules are in `fancore/pawnio/`. The program loads them through the PawnIO driver:
 
 | File | SHA-256 |
 |---|---|
 | `AMDFamily17.bin` | 099dc01d6db97ea997fec4a461e191cc64b9d7ce47c9d2153c451c56c2adcf50 |
 | `IntelMSR.bin` | ed41a0d0de082f4668a9caccb9681ebbad97a8ed3452c41918dda1eb454b77a9 |
+| `LpcACPIEC.bin` | c38fd116e7aff4d1fdb0a494e296be0a6708e5a22fc72f14587442fb7f8f7906 |
 | `LpcIO.bin` | 3dcf8b2bc80ff642d97c4608511a818642b5bf315ff53df3df393d043e71d101 |
 | `SmbusI801.bin` | 76b082a144027244fe7bbf3ca0e987e7dfa279aa87e0ccc2a6a918e10e2038e1 |
 | `SmbusPIIX4.bin` | 3f8b44c93eb030d59fb68c6fdc6857c61313eab2b6aa0ed64595396d71bf3ea3 |
 
 - Project and source: https://github.com/namazso/PawnIO.Modules (release 0.1.6: https://github.com/namazso/PawnIO.Modules/releases/tag/0.1.6). The source of each module is the `.p` file with the same name in that repository.
 - Licence: GNU Lesser General Public License, version 2.1 (LGPL-2.1). The GitHub licence field of that repository says `LGPL-2.1`, and the repository has a `COPYING` file with the LGPL-2.1 text. The full text is in `licenses/LGPL-2.1.txt` (from https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt).
-- `fancore/pawnio/README.txt` says the modules are unchanged from the LibreHardwareMonitorLib 0.9.6 package, which includes them. This has **not** been checked byte by byte against that package or against the 0.1.6 release. See "Not verified" below.
+- `fancore/pawnio/README.txt` says the modules are unchanged from the LibreHardwareMonitorLib 0.9.6 package, which includes them. All six were checked and are byte-identical to the copies in that package. They have **not** been checked against the 0.1.6 release. See "Not verified" below.
 - The LGPL-2.1 applies to these modules. They are not changed in this project. The source of the modules is the link above.
 
 The PawnIO driver itself (`PawnIOLib.dll`, installed in `C:\Program Files\PawnIO`) is **not** in this project. Install it from https://pawnio.eu. Its licence is that of its own project.
@@ -71,6 +72,7 @@ The program loads these files from the computer if they are present. They are no
 ## 5. Linux kernel driver references
 
 - `fancore/src/smbus.rs` says its register layout and chip table follow the Linux kernel drivers `drivers/hwmon/spd5118.c` and `drivers/hwmon/jc42.c`. The Linux kernel source is under the GPL-2.0 licence. The program does not copy the source code; it uses register numbers and a table of chip IDs. This is stated here so that users know where the facts come from.
+- `fancore/src/thinkpad.rs` uses the ThinkPad fan register numbers, their meaning and the write order documented in `drivers/platform/x86/lenovo/thinkpad_acpi.c` (GPL-2.0-or-later), and the BIOS family of the supported model. No source code is copied.
 
 ## 6. Board pictures and product names
 
@@ -81,6 +83,6 @@ The program loads these files from the computer if they are present. They are no
 
 ## Not verified
 
-- Whether the five PawnIO `.bin` files are byte-identical to the files in the PawnIO.Modules 0.1.6 release, or to the copies in the LibreHardwareMonitorLib 0.9.6 package. Neither archive was downloaded for this check.
+- Whether the six PawnIO `.bin` files are byte-identical to the files in the PawnIO.Modules 0.1.6 release.
 - Whether the Linux-derived facts in section 5 need a licence statement beyond this notice. This is open for the project owner to decide.
 - The licence of the PawnIO driver (`PawnIOLib.dll`), which is not included.
