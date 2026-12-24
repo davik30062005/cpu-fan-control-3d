@@ -5,11 +5,15 @@
 use crate::hw::{Module, Mutex};
 use crate::msi::{self, smbios, Panel, Refused, Setting};
 use crate::{custom_default, parse_curve, Config, Controller, Curve, LAPTOP_FLOOR};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 /// Chế độ trong file `.lmode`; "may" là để máy tự lo.
 pub const THINKPAD_MODES: [&str; 6] = ["may", "em", "chuan", "mat", "toida", "tuychinh"];
+
+/// Quạt CPU để máy lo, app chỉ giữ quạt VGA. Chỉ dùng bên trong, không có trong file.
+const SECOND_ONLY: &str = "rieng";
+const ALL_MODES: [&str; 7] = ["may", "em", "chuan", "mat", "toida", "tuychinh", SECOND_ONLY];
 
 /// Mức quạt: bit 7 là tự động, bit 6 là chạy không giới hạn, còn lại là mức 0 đến 7.
 const FAN: u8 = 0x2F;
@@ -23,8 +27,12 @@ const AUTO: u8 = 0x80;
 const FULL: u8 = 0x40;
 /// Máy không hiểu bit tự động thì ít nhất cũng chạy mức 4, như nhân Linux.
 const AUTO_SAFE: u8 = AUTO | 4;
-/// Hai quạt đang ở hai chế độ khác nhau.
-const MIXED: u8 = 0xFF;
+/// Trong `Setting`, mỗi quạt chiếm 4 bit (quạt 1 ở nửa thấp): 0 đến 7 là mức, còn lại là hai số này.
+const OWN: u8 = 8;
+const UNLIMITED: u8 = 9;
+const BOTH_AUTO: u8 = OWN << 4 | OWN;
+/// Đổi quạt xong phải chờ chip nhận, như TPFanCtrl2; không thì lệnh có thể rơi vào quạt kia.
+const SETTLE: Duration = Duration::from_millis(100);
 
 /// ThinkPad mà app biết cách chỉnh quạt.
 pub fn thinkpad() -> bool { supported(&msi::machine(&smbios())) }
@@ -97,21 +105,27 @@ impl<P: Ports> Chip<P> {
         // Đọc nhầm một lần là ghi nhầm các bit khác: phải hai lần giống nhau.
         if self.get(SELECT)? != old { return Err("đọc chip điều khiển không ổn định".into()) }
         let new = old & 0xFE | second as u8;
-        if new == old { Ok(()) } else { self.set(SELECT, new) }
+        if new != old { self.set(SELECT, new)?; self.0.pause(SETTLE) }
+        Ok(())
     }
     /// Làm cùng một việc với quạt 2 rồi quạt 1; dù lỗi vẫn trả ô chọn về quạt 1.
-    fn both<T>(&self, f: impl Fn() -> Result<T, String>) -> Result<[T; 2], String> {
-        let second = self.select(true).and_then(|_| f());
+    fn both<T>(&self, f: impl Fn(bool) -> Result<T, String>) -> Result<[T; 2], String> {
+        let second = self.select(true).and_then(|_| f(true));
         self.select(false).or_else(|_| self.select(false))?;
-        Ok([f()?, second?])
+        Ok([f(false)?, second?])
     }
-    fn mode(&self) -> Result<u8, String> {
-        let [a, b] = self.both(|| self.get(FAN))?.map(meaning);
-        Ok(if a == b { a } else { MIXED })
+    /// Chế độ của hai quạt, và vòng/phút của quạt thứ hai.
+    fn mode(&self) -> Result<(u8, f32), String> {
+        let [a, b] = self.both(|second| Ok((self.get(FAN)?, if second { self.rpm() } else { f32::NAN })))?;
+        Ok((meaning(b.0) << 4 | meaning(a.0), b.1))
     }
     fn set_mode(&self, mode: u8) -> Result<(), String> {
-        let v = if mode == AUTO { AUTO_SAFE } else { mode };
-        self.both(|| self.set(FAN, v)).map(|_| ())
+        let byte = |v: u8| if v == OWN { AUTO_SAFE } else { v };
+        self.both(|second| {
+            self.set(FAN, byte(if second { mode >> 4 } else { mode & 15 }))?;
+            if second { self.0.pause(SETTLE) }
+            Ok(())
+        }).map(|_| ())
     }
     /// Thứ nóng hơn trong CPU và VGA, vì hai quạt làm mát chung cả hai. Không có số của CPU thì coi như mất cảm biến.
     fn temp(&self) -> Option<f32> {
@@ -124,7 +138,7 @@ impl<P: Ports> Chip<P> {
     }
 }
 /// Byte quạt nghĩa là gì: chạy không giới hạn, tự động, hay một mức.
-fn meaning(v: u8) -> u8 { if v & FULL != 0 { FULL } else if v & AUTO != 0 { AUTO } else { (v & 0x3F).min(7) } }
+fn meaning(v: u8) -> u8 { if v & FULL != 0 { UNLIMITED } else if v & AUTO != 0 { OWN } else { (v & 0x3F).min(7) } }
 
 /// Mức 1 đến 7 ứng với 30% đến 100%. Đang ở mức `now` thì phải lệch rõ mới đổi, để tiếng quạt không nhảy qua lại.
 fn level(duty: f32, now: Option<u8>) -> u8 {
@@ -157,11 +171,31 @@ impl Governor {
         if let Some(ctl) = &mut self.ctl { self.level = Some(level(ctl.step(dt, temp), self.level)) }
     }
     /// Không tính được thì để máy tự lo.
-    fn wanted(&self) -> u8 { self.level.unwrap_or(AUTO) }
+    fn wanted(&self) -> u8 { self.level.unwrap_or(OWN) }
+}
+/// Hai quạt, mỗi quạt một chế độ. Chế độ "may" của quạt VGA là chạy theo quạt CPU.
+struct Pair { first: Governor, second: Governor, names: [&'static str; 2] }
+impl Default for Pair { fn default() -> Self { Self { first: Governor::default(), second: Governor::default(), names: ["may"; 2] } } }
+impl Pair {
+    /// Nhận nội dung hai file chế độ, trả về chế độ chung cho `LaptopFan`. File trống (đang ghi dở) thì giữ tên cũ.
+    fn choose(&mut self, texts: [&str; 2]) -> &'static str {
+        for (name, text) in self.names.iter_mut().zip(texts) {
+            if !text.trim().is_empty() { *name = THINKPAD_MODES.iter().find(|m| **m == text.trim()).copied().unwrap_or("may") }
+        }
+        if self.names[0] == "may" && self.names[1] != "may" { SECOND_ONLY } else { self.names[0] }
+    }
+    fn tick(&mut self, mode: &'static str, dt: f32, temp: Option<f32>) {
+        self.first.tick(if mode == SECOND_ONLY { "may" } else { mode }, dt, temp);
+        self.second.tick(if mode == "may" { "may" } else { self.names[1] }, dt, temp);
+    }
+    fn wanted(&self) -> u8 {
+        let first = self.first.wanted();
+        (if self.second.mode == "may" { first } else { self.second.wanted() }) << 4 | first
+    }
 }
 
 /// Máy đã nhận dạng xong. Chỉ dùng trên luồng đã mở nó.
-pub struct ThinkPad { ec: Chip<Pawn>, lock: Mutex, governor: RefCell<Governor>, name: String }
+pub struct ThinkPad { ec: Chip<Pawn>, lock: Mutex, pair: RefCell<Pair>, second_rpm: Cell<f32>, name: String }
 impl ThinkPad {
     pub(crate) fn open() -> Result<ThinkPad, Refused> {
         let m = msi::machine(&smbios());
@@ -172,23 +206,43 @@ impl ThinkPad {
         let lock = Mutex::new("Global\\Access_EC").map_err(later)?;
         let (fan, temp) = { let _g = lock.lock().map_err(later)?; (ec.get(FAN).map_err(later)?, ec.temp()) };
         if temp.is_none() { return Err(later("chip điều khiển không cho biết nhiệt độ CPU".into())) }
-        Ok(ThinkPad { ec, lock, governor: RefCell::default(), name: format!("{} BIOS {}, quạt đang là 0x{fan:02X}", m.name, m.bios) })
+        Ok(ThinkPad { ec, lock, pair: RefCell::default(), second_rpm: Cell::new(f32::NAN), name: format!("{} BIOS {}, quạt đang là 0x{fan:02X}", m.name, m.bios) })
     }
     pub fn name(&self) -> String { self.name.clone() }
     pub fn rpm(&self) -> f32 { self.lock.lock().map_or(f32::NAN, |_g| self.ec.rpm()) }
-    /// Nội dung file đường quạt. Hỏng hoặc đang ghi dở thì giữ đường đang dùng.
-    pub fn set_curve(&self, text: &str) { if let Some(c) = parse_curve(text) { self.governor.borrow_mut().drawn = Some(c) } }
+    /// Vòng/phút của quạt VGA; chỉ có khi app đang giữ quạt.
+    pub fn second_rpm(&self) -> f32 { self.second_rpm.get() }
+    /// Chế độ đang dùng của quạt VGA.
+    pub fn second_mode(&self) -> &'static str { self.pair.borrow().names[1] }
+    /// Nội dung file chế độ và file đường quạt của quạt CPU rồi quạt VGA; trả về chế độ chung.
+    /// Đường quạt hỏng hoặc đang ghi dở thì giữ đường đang dùng.
+    pub fn choose(&self, modes: [&str; 2], curves: [&str; 2]) -> &'static str {
+        let mut p = self.pair.borrow_mut();
+        if let Some(c) = parse_curve(curves[0]) { p.first.drawn = Some(c) }
+        if let Some(c) = parse_curve(curves[1]) { p.second.drawn = Some(c) }
+        p.choose(modes)
+    }
 }
 impl Panel for ThinkPad {
     fn temp(&self) -> Option<f32> { let _g = self.lock.lock().ok()?; self.ec.temp() }
-    fn now(&self) -> Result<Setting, String> { let _g = self.lock.lock()?; now(&self.ec) }
+    fn now(&self) -> Result<Setting, String> {
+        let _g = self.lock.lock()?;
+        self.second_rpm.set(f32::NAN);
+        let (mode, rpm) = self.ec.mode()?;
+        self.second_rpm.set(rpm);
+        Ok(setting(mode))
+    }
     fn put(&self, _: Setting, want: Setting) -> Result<(), String> { let _g = self.lock.lock()?; self.ec.set_mode(want.mode) }
-    fn want(&self, _: &str, _: bool) -> Setting { setting(self.governor.borrow().wanted()) }
+    fn want(&self, _: &str, _: bool) -> Setting { setting(self.pair.borrow().wanted()) }
     fn known(&self, _: Setting) -> bool { true }
-    fn modes(&self) -> &'static [&'static str] { &THINKPAD_MODES }
+    fn modes(&self) -> &'static [&'static str] { &ALL_MODES }
     fn guards_heat(&self) -> bool { true }
-    fn home(&self, _: Setting) -> Setting { setting(AUTO) }
-    fn tick(&self, mode: &'static str, dt: f32, temp: Option<f32>) { self.governor.borrow_mut().tick(mode, dt, temp) }
+    fn home(&self, _: Setting) -> Setting { setting(BOTH_AUTO) }
+    fn tick(&self, mode: &'static str, dt: f32, temp: Option<f32>) {
+        // Để máy tự lo thì app không chuyển quạt, nên không đo được quạt thứ hai.
+        if mode == "may" { self.second_rpm.set(f32::NAN) }
+        self.pair.borrow_mut().tick(mode, dt, temp)
+    }
 }
 /// Kiểm tra từng bước mà app cần, chỉ đọc. Dùng cho công cụ thinkpadinfo.
 pub fn diagnose() -> Vec<String> {
@@ -215,13 +269,11 @@ pub fn diagnose() -> Vec<String> {
     out
 }
 fn setting(mode: u8) -> Setting { Setting { mode, boost: false } }
-fn now<P: Ports>(ec: &Chip<P>) -> Result<Setting, String> { ec.mode().map(setting) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::msi::{LaptopFan, Memory};
-    use std::cell::Cell;
 
     /// EC giả: nói đúng giao thức hai cổng, hai quạt có thanh ghi riêng.
     struct Fake { mem: RefCell<[u8; 256]>, fans: RefCell<[u8; 2]>, step: Cell<(u8, u8)>, out: Cell<Option<u8>>, dead: Cell<bool>, deaf: Cell<bool>, lose: Cell<u32>, writes: RefCell<Vec<(u8, u8)>> }
@@ -263,19 +315,19 @@ mod tests {
         fn pause(&self, _: Duration) {}
     }
     /// Như `ThinkPad`, trên EC giả.
-    struct Sim { ec: Chip<Fake>, governor: RefCell<Governor> }
-    fn sim(fan: u8, cpu: u8) -> Sim { Sim { ec: Chip(Fake::new(fan, cpu)), governor: RefCell::default() } }
+    struct Sim { ec: Chip<Fake>, pair: RefCell<Pair> }
+    fn sim(fan: u8, cpu: u8) -> Sim { Sim { ec: Chip(Fake::new(fan, cpu)), pair: RefCell::default() } }
     impl Sim { fn fans(&self) -> [u8; 2] { *self.ec.0.fans.borrow() } fn heat(&self, t: u8) { self.ec.0.poke(CPU_TEMP, t) } }
     impl Panel for Sim {
         fn temp(&self) -> Option<f32> { self.ec.temp() }
-        fn now(&self) -> Result<Setting, String> { now(&self.ec) }
+        fn now(&self) -> Result<Setting, String> { self.ec.mode().map(|m| setting(m.0)) }
         fn put(&self, _: Setting, want: Setting) -> Result<(), String> { self.ec.set_mode(want.mode) }
-        fn want(&self, _: &str, _: bool) -> Setting { setting(self.governor.borrow().wanted()) }
+        fn want(&self, _: &str, _: bool) -> Setting { setting(self.pair.borrow().wanted()) }
         fn known(&self, _: Setting) -> bool { true }
-        fn modes(&self) -> &'static [&'static str] { &THINKPAD_MODES }
+        fn modes(&self) -> &'static [&'static str] { &ALL_MODES }
         fn guards_heat(&self) -> bool { true }
-        fn home(&self, _: Setting) -> Setting { setting(AUTO) }
-        fn tick(&self, mode: &'static str, dt: f32, temp: Option<f32>) { self.governor.borrow_mut().tick(mode, dt, temp) }
+        fn home(&self, _: Setting) -> Setting { setting(BOTH_AUTO) }
+        fn tick(&self, mode: &'static str, dt: f32, temp: Option<f32>) { self.pair.borrow_mut().tick(mode, dt, temp) }
     }
     #[derive(Default)]
     struct Mem(Cell<Option<Setting>>);
@@ -340,7 +392,7 @@ mod tests {
     fn custom_curve_is_used_and_a_broken_one_ignored() {
         let (s, mem) = (sim(0x80, 60), Mem::default());
         let mut f = LaptopFan::new(&mem);
-        s.governor.borrow_mut().drawn = parse_curve("50:65 60:65 70:77 80:88 86:100\n");
+        s.pair.borrow_mut().first.drawn = parse_curve("50:65 60:65 70:77 80:88 86:100\n");
         run(&mut f, &s, &mem, "tuychinh", 2);
         assert_eq!(s.fans(), [4; 2]);
         assert!(parse_curve("50:10 60:20 70:30 80:40 86:50\n").is_none());
@@ -377,9 +429,26 @@ mod tests {
         let mut f = LaptopFan::new(&mem);
         run(&mut f, &s, &mem, "mat", 3);
         s.ec.0.fans.borrow_mut()[1] = 0x80;
-        assert_eq!(s.ec.mode(), Ok(MIXED));
+        assert_eq!(s.ec.mode().unwrap().0, OWN << 4 | 5);
         run(&mut f, &s, &mem, "mat", 1);
         assert_eq!(s.fans(), [5; 2]);
+    }
+    #[test]
+    fn each_fan_has_its_own_mode() {
+        let (s, mem) = (sim(0x80, 60), Mem::default());
+        let mut f = LaptopFan::new(&mem);
+        let mut go = |first: &str, second: &str| { let m = s.pair.borrow_mut().choose([first, second]); (run(&mut f, &s, &mem, m, 3), s.fans()) };
+        assert_eq!(go("may", "may"), ("may", [0x80; 2]));
+        assert_eq!(go("may", "toida"), ("on", [0x84, 7]), "chỉ quạt VGA");
+        assert_eq!(go("em", "toida"), ("on", [2, 7]));
+        assert_eq!(go("", ""), ("on", [2, 7]), "file đang ghi dở");
+        assert_eq!(go("toida", "em"), ("on", [7, 2]));
+        assert_eq!(go("mat", "may"), ("on", [5, 5]), "quạt VGA theo quạt CPU");
+        assert_eq!(go("mat", "linh tinh"), ("on", [5, 5]));
+        assert_eq!(go("may", "may"), ("may", [0x84; 2]));
+        s.heat(92);
+        assert_eq!(go("may", "em"), ("on", [0x84, 7]));
+        assert!(mem.load().is_some() && s.ec.mode().unwrap().1 == 3600.0);
     }
     #[test]
     fn chip_retries_and_refuses_other_registers() {

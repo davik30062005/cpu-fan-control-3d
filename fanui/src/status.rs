@@ -72,6 +72,8 @@ pub struct Status {
     pub gpu_mode: String, pub gpu_floor: f32, pub gpu: Gpu,
     /// Laptop MSI: chế độ fand đang dùng, ai đang chỉnh.
     pub lap_mode: String, pub lap: Laptop,
+    /// ThinkPad: chế độ của quạt VGA.
+    pub lap2_mode: String,
 }
 
 /// Một dòng số liệu: thời điểm và các cột.
@@ -102,6 +104,7 @@ fn parse(text: &str, now: u64) -> Option<Status> {
         gpu_mode: f.get(28).unwrap_or(&"").to_string(), gpu_floor: Some(n(30)).filter(|v| (0.0..=100.0).contains(v)).unwrap_or(0.0),
         gpu: match f.get(31) { Some(&"card") => Gpu::Card, Some(&"on") => Gpu::On, Some(&"none") => Gpu::None, Some(&"bad") => Gpu::Bad, _ => Gpu::Unknown },
         lap_mode: f.get(32).unwrap_or(&"").to_string(),
+        lap2_mode: f.get(34).unwrap_or(&"").to_string(),
         lap: match f.get(33) { Some(&"may") => Laptop::Own, Some(&"on") => Laptop::On, Some(&"hot") => Laptop::Hot, Some(&"bad") => Laptop::Bad, _ => Laptop::None },
     })
 }

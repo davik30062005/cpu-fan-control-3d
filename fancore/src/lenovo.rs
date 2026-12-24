@@ -85,8 +85,10 @@ impl Laptop {
     }
     pub fn name(&self) -> String { match self { Laptop::Msi(l) => format!("MSI, firmware {}", l.firmware), Laptop::Lenovo(l) => l.name.clone(), Laptop::Think(l) => l.name() } }
     pub fn rpm(&self) -> f32 { match self { Laptop::Msi(l) => l.rpm(), Laptop::Lenovo(l) => l.rpm(), Laptop::Think(l) => l.rpm() } }
-    /// Đường quạt người dùng vẽ; chỉ ThinkPad dùng.
-    pub fn set_curve(&self, text: &str) { if let Laptop::Think(l) = self { l.set_curve(text) } }
+    /// Quạt VGA chỉnh riêng được (ThinkPad): chế độ và vòng/phút của nó.
+    pub fn second(&self) -> Option<(&'static str, f32)> { match self { Laptop::Think(l) => Some((l.second_mode(), l.second_rpm())), _ => None } }
+    /// Chế độ để đưa cho `LaptopFan`, từ nội dung các file của hai quạt.
+    pub fn choose(&self, modes: [&str; 2], curves: [&str; 2]) -> String { match self { Laptop::Think(l) => l.choose(modes, curves).into(), _ => modes[0].into() } }
 }
 impl Laptop {
     /// Làm một việc với đúng loại máy.

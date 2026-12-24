@@ -159,13 +159,14 @@ Please report your result, good or bad, in an issue, with the last lines of `qua
 
 ## Lenovo ThinkPad P1 Gen 2 fan (experimental)
 
-**Status: never run on a real ThinkPad. Tested only with a simulated chip.** New after version 0.7.0.
+**Status: one owner reports that the CPU fan follows the app. The separate graphics card fan is not confirmed on a real laptop yet.** New after version 0.7.0.
 
-On a ThinkPad P1 Gen 2 (and the X1 Extreme Gen 2, which has the same BIOS family) the "Quạt laptop" tab has six modes. The program sets the fan level, 1 to 7, of both fans together. It uses the hotter of the CPU and the graphics card.
+On a ThinkPad P1 Gen 2 (and the X1 Extreme Gen 2, which has the same BIOS family) the "Quạt CPU" and "Quạt VGA" tabs each have six modes. The program sets a level from 1 to 7 for each fan. Both fans use the hotter of the CPU and the graphics card, because they cool both.
 
 | Mode | What it does |
 |---|---|
-| Theo máy (the default) | The laptop controls its fans. The program writes nothing. |
+| Theo máy (CPU fan, the default) | The laptop controls this fan. With "Như CPU" for the other fan, the program writes nothing. |
+| Như CPU (graphics card fan, the default) | Does the same as the CPU fan. |
 | Êm, Chuẩn, Mát (quiet, standard, cool) | Built-in curves, from quiet to cool. |
 | Tối đa (maximum) | Always level 7. Very loud. |
 | Tùy chỉnh (custom) | A curve that you draw. 30% is level 1 and 100% is level 7. |
@@ -173,7 +174,7 @@ On a ThinkPad P1 Gen 2 (and the X1 Extreme Gen 2, which has the same BIOS family
 - **Which laptops:** only a ThinkPad whose BIOS version starts with `N2O`.
 - **PawnIO is needed.** Close other fan programs such as TPFanControl first.
 - **The fans are never turned off by the program.** Level 0 is not used. To let the fans stop when the laptop is cool, choose "Theo máy". The unlimited full-speed mode of the chip is not used either.
-- **Hot:** at 88 °C or more for 3 seconds, or when the CPU temperature cannot be read, both fans go to level 7 in every mode.
+- **Hot:** at 88 °C or more for 3 seconds, or when the CPU temperature cannot be read, every fan that the program controls goes to level 7.
 - **Hand-back:** the fans go back to the automatic control of the laptop when you choose "Theo máy", when fan control stops, and after a crash or freeze of the worker. If both processes are force-killed, the fans keep their last level: start fan control again or restart the laptop.
 - **If the laptop does not follow,** the program gives up after three tries and gives the fans back.
 - Windows talks to the same chip at the same time and cannot be made to wait. The program reads every setting back and repeats failed steps, but it cannot rule out a disturbed read or write.
@@ -211,7 +212,7 @@ The rows marked as tested were checked on a real computer. Everything else is wr
 | DDR4 memory temperature | Not tested |
 | MSI Cyborg 14 and Creator M14 laptop fan | Experimental. One Cyborg 14 owner reports that it works. Not checked by the author |
 | Lenovo IdeaPad Gaming 3 laptop fan | Experimental. Not tested on a real laptop |
-| Lenovo ThinkPad P1 Gen 2 laptop fan | Experimental. Not tested on a real laptop |
+| Lenovo ThinkPad P1 Gen 2 laptop fans | Experimental. One owner reports that the CPU fan works. Graphics card fan not confirmed |
 | Other laptops | Not tested. No fan control |
 | Windows 10 | Not tested |
 

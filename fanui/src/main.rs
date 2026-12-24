@@ -5,7 +5,7 @@
 //! Không ghi đường dẫn thì dùng fand.exe nằm cạnh fanui.exe
 //! và thư mục %LOCALAPPDATA%\CpuFanControl3D.
 #![windows_subsystem = "windows"]
-use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, THINKPAD, VGA};
+use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, THINKPAD, THINKPAD_VGA, VGA};
 use fanui::layout::Machine;
 use fanui::model::{BG, DEVS};
 use fanui::raster::P;
@@ -362,7 +362,7 @@ fn mode_label(tab: usize, i: usize) -> String {
 }
 unsafe fn choose_mode(h: HWND, i: usize) {
     // Lần đầu đổi chế độ của laptop thì hỏi chủ máy.
-    let ask = with(|a| (matches!(a.s.which(), LAPTOP | THINKPAD) && i > 0 && a.s.enabled(MODE + i)).then(|| (format!("{}.lok", a.log), a.s.lenovo, a.s.thinkpad))).flatten();
+    let ask = with(|a| (matches!(a.s.which(), LAPTOP | THINKPAD | THINKPAD_VGA) && i > 0 && a.s.enabled(MODE + i)).then(|| (format!("{}.lok", a.log), a.s.lenovo, a.s.thinkpad))).flatten();
     if let Some((ok, lenovo, thinkpad)) = ask.filter(|p| !std::path::Path::new(&p.0).exists()) {
         let (maker, tool) = if lenovo { ("Lenovo", "Lenovo Vantage") } else { ("MSI", "MSI Center") };
         let text = &if thinkpad {
@@ -667,7 +667,7 @@ fn main() {
         let (devices, info) = (devices::read(), system::info());
         let machine = Machine::new(&info.board, &devices);
         let want = std::array::from_fn(|i| machine.rows.get(i).is_some_and(|r| r.filled));
-        let fans = [CPU, VGA, LAPTOP, THINKPAD].map(|i| FanSet::load(i, &log, status.as_ref()));
+        let fans = [CPU, VGA, LAPTOP, THINKPAD, THINKPAD_VGA].map(|i| FanSet::load(i, &log, status.as_ref()));
         let mut names: Vec<String> = if machine.laptop { fanui::laptop::ANGLES.iter().map(|a| a.0).chain(LIDS.map(|l| l.0)).map(String::from).collect() }
             else { ANGLES.iter().map(|a| a.0).chain(["Hiện nhiệt độ trên main", "Hiện tên các cổng trên main"]).map(String::from).collect() };
         names.extend((0..DEVS).map(|i| machine.rows.get(i).map_or(String::new(), |r| format!("{}: cắm hoặc rút trên hình", r.name))));

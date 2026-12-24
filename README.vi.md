@@ -116,13 +116,14 @@ Hãy báo kết quả, tốt hay xấu, trong mục Issues, kèm các dòng cu�
 
 ## Quạt laptop Lenovo ThinkPad P1 Gen 2 (thử nghiệm)
 
-**Tình trạng: chưa từng chạy trên ThinkPad thật, mới thử bằng chip giả lập.** Có sau bản 0.7.0.
+**Tình trạng: một chủ máy báo quạt CPU chạy theo app. Phần chỉnh riêng quạt VGA chưa được xác nhận trên máy thật.** Có sau bản 0.7.0.
 
-Trên ThinkPad P1 Gen 2 (và X1 Extreme Gen 2, cùng dòng BIOS), thẻ "Quạt laptop" có sáu chế độ. Chương trình đặt mức quạt từ 1 đến 7 cho cả hai quạt cùng lúc, theo thứ nóng hơn trong CPU và VGA.
+Trên ThinkPad P1 Gen 2 (và X1 Extreme Gen 2, cùng dòng BIOS), thẻ "Quạt CPU" và "Quạt VGA" mỗi thẻ có sáu chế độ. Chương trình đặt mức từ 1 đến 7 cho từng quạt. Cả hai quạt đều tính theo thứ nóng hơn trong CPU và VGA, vì chúng làm mát chung.
 
 | Chế độ | Tác dụng |
 |---|---|
-| Theo máy (mặc định) | Máy tự chỉnh quạt. Chương trình không ghi gì. |
+| Theo máy (quạt CPU, mặc định) | Máy tự chỉnh quạt này. Nếu quạt VGA để "Như CPU" thì chương trình không ghi gì. |
+| Như CPU (quạt VGA, mặc định) | Chạy giống quạt CPU. |
 | Êm, Chuẩn, Mát | Đường quạt có sẵn, từ ít ồn tới mát hơn. |
 | Tối đa | Luôn chạy mức 7. Rất ồn. |
 | Tùy chỉnh | Đường quạt bạn tự vẽ. 30% là mức 1, 100% là mức 7. |
@@ -130,7 +131,7 @@ Trên ThinkPad P1 Gen 2 (và X1 Extreme Gen 2, cùng dòng BIOS), thẻ "Quạt 
 - **Máy nào dùng được:** chỉ ThinkPad có phiên bản BIOS bắt đầu bằng `N2O`.
 - **Phải cài PawnIO.** Hãy tắt phần mềm quạt khác như TPFanControl trước.
 - **Chương trình không bao giờ tắt hẳn quạt** (không dùng mức 0). Muốn quạt được nghỉ khi máy mát thì chọn "Theo máy". Chương trình cũng không dùng chế độ chạy không giới hạn của chip.
-- **Khi nóng:** từ 88 °C trở lên trong 3 giây, hoặc không đọc được nhiệt độ CPU, cả hai quạt chạy mức 7 ở mọi chế độ.
+- **Khi nóng:** từ 88 °C trở lên trong 3 giây, hoặc không đọc được nhiệt độ CPU, mọi quạt chương trình đang giữ đều chạy mức 7.
 - **Trả lại như cũ:** quạt về chế độ tự động của máy khi bạn chọn "Theo máy", khi dừng chỉnh quạt, và khi worker bị lỗi hoặc treo. Nếu cả hai tiến trình bị tắt ngang cùng lúc, quạt giữ mức cuối: hãy bật lại chỉnh quạt hoặc khởi động lại máy.
 - **Máy không làm theo** thì sau ba lần chương trình thôi và trả quạt cho máy.
 - Windows cũng nói chuyện với chip này cùng lúc và không chờ chương trình. Chương trình đọc lại mọi thứ đã ghi và thử lại khi lỗi, nhưng không loại trừ được hẳn việc đọc hoặc ghi bị chen ngang.
@@ -168,7 +169,7 @@ Các dòng được ghi là đã thử được kiểm tra trên máy thật. C�
 | Nhiệt độ RAM DDR4 | Chưa thử |
 | Quạt laptop MSI Cyborg 14 và Creator M14 | Thử nghiệm. Một chủ máy Cyborg 14 báo là chạy được, tác giả chưa kiểm tra |
 | Quạt laptop Lenovo IdeaPad Gaming 3 | Thử nghiệm. Chưa thử trên laptop thật |
-| Quạt laptop Lenovo ThinkPad P1 Gen 2 | Thử nghiệm. Chưa thử trên laptop thật |
+| Quạt laptop Lenovo ThinkPad P1 Gen 2 | Thử nghiệm. Một chủ máy báo quạt CPU chạy được, quạt VGA chưa xác nhận |
 | Laptop khác | Chưa thử. Không chỉnh được quạt |
 | Windows 10 | Chưa thử |
 

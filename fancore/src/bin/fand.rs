@@ -13,6 +13,7 @@
 //! Quạt VGA mặc định do driver tự chỉnh; chỉ khi người dùng chọn chế độ khác (file `<log>.gmode`) app mới ghi vào card.
 //! Laptop MSI và Lenovo đã biết: đổi chế độ có sẵn của máy theo file `<log>.lmode`; mặc định không ghi gì.
 //! ThinkPad P1 Gen 2: đặt mức quạt theo nhiệt độ, đường tùy chỉnh ở file `<log>.lcurve`.
+//! Quạt VGA của nó có file riêng: `<log>.l2mode` và `<log>.l2curve`.
 //! Mọi lệnh tới card chạy ở luồng riêng, để driver VGA chậm hay treo không làm trễ quạt CPU.
 #![windows_subsystem = "windows"]
 use fancore::pilot::{chosen, tested, Floor, Trial, Verdict};
@@ -246,19 +247,20 @@ impl Memory for LaptopMemory {
     }
 }
 #[derive(Clone, Copy)]
-struct LaptopSeen { beat: u64, rpm: f32, report: msi::Report }
+struct LaptopSeen { beat: u64, rpm: f32, second: Option<(&'static str, f32)>, report: msi::Report }
 struct LaptopThread { seen: Arc<Mutex<LaptopSeen>>, stop: Sender<()>, done: Receiver<bool> }
 
 /// Đọc và chỉnh quạt laptop mỗi 2 giây ở luồng riêng. Máy khác thì không làm gì.
 fn watch_laptop(log: Log) -> Option<LaptopThread> {
     if !known_laptop() { return None }
-    let seen = Arc::new(Mutex::new(LaptopSeen { beat: 0, rpm: f32::NAN, report: msi::Report { mode: "may", state: "none", temp: f32::NAN } }));
+    let seen = Arc::new(Mutex::new(LaptopSeen { beat: 0, rpm: f32::NAN, second: None, report: msi::Report { mode: "may", state: "none", temp: f32::NAN } }));
     let out = seen.clone();
     let (stop, stopped) = channel::<()>();
     let (finished, done) = channel();
     let (ready, first) = channel();
     std::thread::spawn(move || {
-        let (mode_file, curve_file) = (format!("{}.lmode", log.0), format!("{}.lcurve", log.0));
+        let file = |ext: &str| format!("{}.{ext}", log.0);
+        let (mode_files, curve_files) = ([file("lmode"), file("l2mode")], [file("lcurve"), file("l2curve")]);
         let memory = LaptopMemory::new();
         let mut fan = LaptopFan::new(&memory);
         if fan.holding() { log.line("worker: lần trước chưa trả quạt laptop, trả ngay") }
@@ -275,13 +277,18 @@ fn watch_laptop(log: Log) -> Option<LaptopThread> {
             let now = Instant::now();
             let dt = (now - last).as_secs_f32();
             last = now;
-            let saved = std::fs::metadata(&mode_file).and_then(|m| m.modified()).ok();
-            if let Some(l) = &laptop { l.set_curve(&read_small(&curve_file)) }
-            let report = fan.step(dt, laptop.as_ref().map(|l| l as &dyn msi::Panel), &read_small(&mode_file), saved, &memory);
+            // Lần lưu gần nhất của một trong hai file: chọn lại ở quạt nào cũng là thử lại.
+            let saved = mode_files.iter().filter_map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).max();
+            let [m1, m2] = mode_files.each_ref().map(|f| read_small(f));
+            let [c1, c2] = curve_files.each_ref().map(|f| read_small(f));
+            let wanted = laptop.as_ref().map_or(m1.clone(), |l| l.choose([&m1, &m2], [&c1, &c2]));
+            let mut report = fan.step(dt, laptop.as_ref().map(|l| l as &dyn msi::Panel), &wanted, saved, &memory);
+            // Chỉ giữ quạt VGA: với giao diện thì quạt CPU vẫn là máy tự lo.
+            if report.mode == "rieng" { report.mode = "may" }
             for n in fan.notes() { log.line(&format!("worker: {n}")) }
             let rpm = laptop.as_ref().map_or(f32::NAN, |l| l.rpm());
             beat += 1;
-            *out.lock().unwrap_or_else(|e| e.into_inner()) = LaptopSeen { beat, rpm, report };
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = LaptopSeen { beat, rpm, second: laptop.as_ref().and_then(|l| l.second()), report };
             // Mất cả nhiệt độ lẫn tốc độ quạt một lúc lâu: mở lại.
             lost = if report.temp.is_nan() && rpm.is_nan() { lost + 1 } else { 0 };
             if lost >= 15 { laptop = None }
@@ -413,7 +420,7 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
     let mut drawn = None;
     let mut clean = true;
     let mut out = std::io::stdout();
-    log.line("giây,CPU °C,đặt %,đọc lại %,trạng thái,VGA °C,quạt VGA %,hệ thống °C,VRM °C,chipset °C,quạt chipset RPM,+12V,+5V,+3.3V,VCore,PUMP_FAN1 RPM,SYS_FAN1 RPM,chế độ,đế CPU °C,PCIe °C,CCD °C,RAM °C,các cổng quạt,cổng CPU,mức thấp nhất,chip,việc,chế độ VGA,quạt VGA đặt %,mức thấp nhất VGA,quạt VGA,chế độ laptop,quạt laptop");
+    log.line("giây,CPU °C,đặt %,đọc lại %,trạng thái,VGA °C,quạt VGA %,hệ thống °C,VRM °C,chipset °C,quạt chipset RPM,+12V,+5V,+3.3V,VCore,PUMP_FAN1 RPM,SYS_FAN1 RPM,chế độ,đế CPU °C,PCIe °C,CCD °C,RAM °C,các cổng quạt,cổng CPU,mức thấp nhất,chip,việc,chế độ VGA,quạt VGA đặt %,mức thấp nhất VGA,quạt VGA,chế độ laptop,quạt laptop,chế độ quạt VGA laptop");
     let mut tick = 0u64;
     let ok = loop {
         if secs > 0 && start.elapsed().as_secs() >= secs { break true }
@@ -523,11 +530,11 @@ fn worker(log: &Log, secs: u64, fault: &str) -> i32 {
             let fans: Vec<(String, Option<fancore::superio::Fan>, bool)> = b.map_or(vec![], |b| (0..b.channels()).map(|i| (b.name(i), b.fan(i).ok(), b.writable(i))).collect());
             let speed = |name: &str| fans.iter().find(|f| f.0 == name).and_then(|f| f.1?.rpm).unwrap_or(NAN);
             let (rpm, pump, sysfan) = (speed("Quạt chipset"), speed("PUMP_FAN"), speed("SYS_FAN"));
-            let list = fans.iter().map(|(n, f, w)| format!("{}|{:.0}|{:.0}|{}", n.replace([',', ';', '|'], " "), f.and_then(|f| f.rpm).unwrap_or(NAN), f.map_or(NAN, |f| f.duty), *w as u8)).chain(lap.filter(|l| l.rpm.is_finite()).map(|l| format!("Quạt laptop|{:.0}|NaN|0", l.rpm))).collect::<Vec<_>>().join(";");
+            let list = fans.iter().map(|(n, f, w)| format!("{}|{:.0}|{:.0}|{}", n.replace([',', ';', '|'], " "), f.and_then(|f| f.rpm).unwrap_or(NAN), f.map_or(NAN, |f| f.duty), *w as u8)).chain(lap.filter(|l| l.rpm.is_finite()).map(|l| format!("Quạt laptop|{:.0}|NaN|0", l.rpm))).chain(lap.and_then(|l| l.second).filter(|s| s.1.is_finite()).map(|s| format!("Quạt VGA laptop|{:.0}|NaN|0", s.1))).collect::<Vec<_>>().join(";");
             let duty = fan.and_then(|f| f.ok()).map_or(NAN, |f| f.duty);
             let mode = match &phase { Phase::On(..) | Phase::Test(..) => format!("{:?}", ctl.mode()), _ => "Watch".into() };
-            log.line(&format!("{},{:.1},{want:.0},{duty:.0},{mode},{gt:.0},{gf:.0},{sys:.1},{vrm:.1},{pch:.1},{rpm:.0},{v12:.2},{v5:.2},{v33:.2},{vcore:.3},{pump:.0},{sysfan:.0},{name},{socket:.1},{pcie:.1},{ccd:.1},{ram},{list},{},{floor:.0},{},{},{},{:.0},{:.0},{},{},{}",
-                start.elapsed().as_secs(), temp.unwrap_or(NAN), phase.channel().map_or("-".into(), |i| i.to_string()), b.map_or("", |b| b.chip()), phase.code(), g.mode, g.asked, g.floor, g.state, lap.map_or("", |l| l.report.mode), lap.map_or("", |l| l.report.state)));
+            log.line(&format!("{},{:.1},{want:.0},{duty:.0},{mode},{gt:.0},{gf:.0},{sys:.1},{vrm:.1},{pch:.1},{rpm:.0},{v12:.2},{v5:.2},{v33:.2},{vcore:.3},{pump:.0},{sysfan:.0},{name},{socket:.1},{pcie:.1},{ccd:.1},{ram},{list},{},{floor:.0},{},{},{},{:.0},{:.0},{},{},{},{}",
+                start.elapsed().as_secs(), temp.unwrap_or(NAN), phase.channel().map_or("-".into(), |i| i.to_string()), b.map_or("", |b| b.chip()), phase.code(), g.mode, g.asked, g.floor, g.state, lap.map_or("", |l| l.report.mode), lap.map_or("", |l| l.report.state), lap.and_then(|l| l.second).map_or("", |s| s.0)));
         }
         tick += 1;
         // Nhịp báo còn sống. Ghi lỗi nghĩa là tiến trình canh đã chết: dừng luôn cho an toàn.

@@ -6,7 +6,7 @@
 //! Trên thẻ VGA, edit=1 và knob là của đường quạt VGA.
 //! Giả làm máy khác: board (tên main), ram=8,0,8,0 (GB từng khe), nvme sata pcie (số ổ, số khe), cores, state (on pick test bad none), floor, fans (số cổng).
 use fanui::devices::{Bus, Devices, Disk, Ram, Slot, SsdHealth};
-use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, THINKPAD, VGA};
+use fanui::fans::{FanSet, CPU, KINDS, LAPTOP, THINKPAD, THINKPAD_VGA, VGA};
 use fanui::layout::Machine;
 use fanui::model::DEVS;
 use fanui::ports::{self, Display, Jack, JackKind, Net, Ports};
@@ -59,7 +59,7 @@ fn ui<'a>(path: &str, get: &impl Fn(&str) -> Option<&'a str>, num: &impl Fn(&str
     let mut status = Status { cpu, fan: 64.0, mode: if cpu >= 88.0 { "Overheat" } else { "Normal" }.into(), system: 48.0, vrm: 55.0, chipset: 61.0, chipset_rpm: num("rpm", 8430.0), pump_rpm: 0.0, sysfan_rpm: 0.0,
         v12: 12.1, v5: 5.02, v33: 3.31, vcore: 1.142, profile: "chuan".into(), socket: 52.0, pcie: 47.0, ccd: 66.0, ram: vec![55.0, 56.0], fans: vec![], channel: Some(0), floor: num("floor", 60.0), chip: "NCT6687D".into(), duty,
         gpu_mode: gmode.into(), gpu_floor: num("gfloor", 40.0), gpu: gstate,
-        lap_mode: get("lmode").unwrap_or("may").into(), lap: match get("lstate").unwrap_or("none") { "may" => Laptop::Own, "on" => Laptop::On, "hot" => Laptop::Hot, "bad" => Laptop::Bad, _ => Laptop::None } };
+        lap_mode: get("lmode").unwrap_or("may").into(), lap2_mode: get("l2mode").unwrap_or("may").into(), lap: match get("lstate").unwrap_or("none") { "may" => Laptop::Own, "on" => Laptop::On, "hot" => Laptop::Hot, "bad" => Laptop::Bad, _ => Laptop::None } };
     let (mut devices, mut info, mut health) = (devices::read(), system::info(), devices::health());
     if !own {
         let ram: Vec<u32> = get("ram").unwrap_or("8,8").split(',').filter(|s| !s.is_empty()).map(|v| v.parse().expect("ram=8,0,...")).collect();
@@ -95,7 +95,7 @@ fn ui<'a>(path: &str, get: &impl Fn(&str) -> Option<&'a str>, num: &impl Fn(&str
     let plug: Vec<f32> = get("plug").map_or(vec![], |s| s.split(',').map(|v| v.parse().expect("plug=1,0")).collect());
     let plugged = std::array::from_fn::<_, DEVS, _>(|i| plug.get(i).copied().unwrap_or(machine.rows.get(i).is_some_and(|r| r.filled) as i32 as f32));
     let (art, spots) = scene::Art::new(&devices, &machine);
-    let mut fans = [FanSet::new(CPU, num("mode", 2.0) as usize), FanSet::new(VGA, KINDS[VGA].mode_index(gmode)), FanSet::new(LAPTOP, KINDS[LAPTOP].mode_index(get("lmode").unwrap_or("may"))), FanSet::new(THINKPAD, KINDS[THINKPAD].mode_index(get("lmode").unwrap_or("may")))];
+    let mut fans = [FanSet::new(CPU, num("mode", 2.0) as usize), FanSet::new(VGA, KINDS[VGA].mode_index(gmode)), FanSet::new(LAPTOP, KINDS[LAPTOP].mode_index(get("lmode").unwrap_or("may"))), FanSet::new(THINKPAD, KINDS[THINKPAD].mode_index(get("lmode").unwrap_or("may"))), FanSet::new(THINKPAD_VGA, KINDS[THINKPAD_VGA].mode_index(get("l2mode").unwrap_or("may")))];
     fans[CPU].floor = num("floor", 60.0);
     fans[CPU].reset(CPU);
     fans[VGA].floor = num("gfloor", 40.0);

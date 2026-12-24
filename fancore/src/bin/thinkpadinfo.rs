@@ -37,7 +37,7 @@ fn report(log: &Path, out: &Path) {
     t.push(running.map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stdout).trim().to_string()));
     t.push("=== Nhật ký ===".into());
     let read = |p: String| std::fs::read(p).map_or_else(|e| format!("({e})"), |b| String::from_utf8_lossy(&b).into_owned());
-    t.push(format!("Chế độ đã chọn: {}", read(format!("{}.lmode", log.display())).trim()));
+    t.push(format!("Chế độ đã chọn: CPU {} | VGA {}", read(format!("{}.lmode", log.display())).trim(), read(format!("{}.l2mode", log.display())).trim()));
     let text = read(log.display().to_string());
     let lines: Vec<&str> = text.lines().collect();
     let told: Vec<&str> = lines.iter().copied().filter(|l| ["worker:", "canh:", "lỗi:", "KẾT THÚC"].iter().any(|k| l.contains(k))).collect();
