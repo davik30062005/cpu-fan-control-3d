@@ -159,7 +159,7 @@ Please report your result, good or bad, in an issue, with the last lines of `qua
 
 ## Lenovo ThinkPad P1 Gen 2 fan (experimental)
 
-**Status: one owner reports that the CPU fan follows the app. The separate graphics card fan is not confirmed on a real laptop yet.** New after version 0.7.0.
+**Status: one owner reports that both fans follow the app. Hot, crash and sleep behaviour is not tested on a real laptop.** New after version 0.7.0.
 
 On a ThinkPad P1 Gen 2 (and the X1 Extreme Gen 2, which has the same BIOS family) the "Quạt CPU" and "Quạt VGA" tabs each have six modes. The program sets a level from 1 to 7 for each fan. Both fans use the hotter of the CPU and the graphics card, because they cool both.
 
@@ -212,7 +212,7 @@ The rows marked as tested were checked on a real computer. Everything else is wr
 | DDR4 memory temperature | Not tested |
 | MSI Cyborg 14 and Creator M14 laptop fan | Experimental. One Cyborg 14 owner reports that it works. Not checked by the author |
 | Lenovo IdeaPad Gaming 3 laptop fan | Experimental. Not tested on a real laptop |
-| Lenovo ThinkPad P1 Gen 2 laptop fans | Experimental. One owner reports that the CPU fan works. Graphics card fan not confirmed |
+| Lenovo ThinkPad P1 Gen 2 laptop fans | Experimental. One owner reports that both fans work |
 | Other laptops | Not tested. No fan control |
 | Windows 10 | Not tested |
 

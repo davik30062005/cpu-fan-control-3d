@@ -116,7 +116,7 @@ Hãy báo kết quả, tốt hay xấu, trong mục Issues, kèm các dòng cu�
 
 ## Quạt laptop Lenovo ThinkPad P1 Gen 2 (thử nghiệm)
 
-**Tình trạng: một chủ máy báo quạt CPU chạy theo app. Phần chỉnh riêng quạt VGA chưa được xác nhận trên máy thật.** Có sau bản 0.7.0.
+**Tình trạng: một chủ máy báo cả hai quạt chạy theo app. Lúc quá nóng, bị lỗi và ngủ rồi thức dậy chưa được thử trên máy thật.** Có sau bản 0.7.0.
 
 Trên ThinkPad P1 Gen 2 (và X1 Extreme Gen 2, cùng dòng BIOS), thẻ "Quạt CPU" và "Quạt VGA" mỗi thẻ có sáu chế độ. Chương trình đặt mức từ 1 đến 7 cho từng quạt. Cả hai quạt đều tính theo thứ nóng hơn trong CPU và VGA, vì chúng làm mát chung.
 
@@ -169,7 +169,7 @@ Các dòng được ghi là đã thử được kiểm tra trên máy thật. C�
 | Nhiệt độ RAM DDR4 | Chưa thử |
 | Quạt laptop MSI Cyborg 14 và Creator M14 | Thử nghiệm. Một chủ máy Cyborg 14 báo là chạy được, tác giả chưa kiểm tra |
 | Quạt laptop Lenovo IdeaPad Gaming 3 | Thử nghiệm. Chưa thử trên laptop thật |
-| Quạt laptop Lenovo ThinkPad P1 Gen 2 | Thử nghiệm. Một chủ máy báo quạt CPU chạy được, quạt VGA chưa xác nhận |
+| Quạt laptop Lenovo ThinkPad P1 Gen 2 | Thử nghiệm. Một chủ máy báo cả hai quạt chạy được |
 | Laptop khác | Chưa thử. Không chỉnh được quạt |
 | Windows 10 | Chưa thử |
 

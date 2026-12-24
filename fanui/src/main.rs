@@ -366,7 +366,7 @@ unsafe fn choose_mode(h: HWND, i: usize) {
     if let Some((ok, lenovo, thinkpad)) = ask.filter(|p| !std::path::Path::new(&p.0).exists()) {
         let (maker, tool) = if lenovo { ("Lenovo", "Lenovo Vantage") } else { ("MSI", "MSI Center") };
         let text = &if thinkpad {
-            "Chỉnh quạt ThinkPad là tính năng thử nghiệm, chưa được thử trên máy thật.\n\nApp đặt mức quạt (1 đến 7) thẳng vào chip điều khiển của máy và trả về tự động khi dừng. Hãy tắt phần mềm quạt khác như TPFanControl trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?".to_string()
+            "Chỉnh quạt ThinkPad là tính năng thử nghiệm, mới được thử trên một máy.\n\nApp đặt mức quạt (1 đến 7) thẳng vào chip điều khiển của máy và trả về tự động khi dừng. Hãy tắt phần mềm quạt khác như TPFanControl trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?".to_string()
         } else { format!("Chỉnh quạt laptop {maker} là tính năng thử nghiệm, chưa được thử trên nhiều máy.\n\nApp chỉ đổi giữa các chế độ có sẵn của {maker} và trả lại như cũ khi dừng. Hãy đóng {tool} trước. Nếu máy có gì lạ, bấm Dừng chỉnh quạt rồi khởi động lại máy.\n\nBạn đồng ý thử trên máy này?") };
         if MessageBoxW(h, wide(text).as_ptr(), wide("Chỉnh quạt laptop").as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES { return }
         let _ = std::fs::write(&ok, "1");
