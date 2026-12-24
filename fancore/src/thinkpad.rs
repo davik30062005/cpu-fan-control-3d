@@ -190,6 +190,30 @@ impl Panel for ThinkPad {
     fn home(&self, _: Setting) -> Setting { setting(AUTO) }
     fn tick(&self, mode: &'static str, dt: f32, temp: Option<f32>) { self.governor.borrow_mut().tick(mode, dt, temp) }
 }
+/// Kiểm tra từng bước mà app cần, chỉ đọc. Dùng cho công cụ thinkpadinfo.
+pub fn diagnose() -> Vec<String> {
+    let m = msi::machine(&smbios());
+    let mut out = vec![
+        format!("Hãng: {} | Tên: {} | BIOS: {} | Vỏ: {}", m.maker, m.name, m.bios, m.chassis),
+        format!("App nhận ra ThinkPad này: {}", supported(&m)),
+        format!("Có PawnIO: {}", crate::hw::pawnio_dll().exists()),
+    ];
+    // Máy khác có thể dùng hai cổng này cho việc khác.
+    if !m.maker.to_ascii_lowercase().starts_with("lenovo") { return out }
+    let ec = match Module::load(include_bytes!("../pawnio/LpcACPIEC.bin")) {
+        Ok(module) => Chip(Pawn(module)),
+        Err(e) => { out.push(format!("Nạp module EC: LỖI {e}")); return out }
+    };
+    out.push("Nạp module EC: được".into());
+    let lock = match Mutex::new("Global\\Access_EC") { Ok(l) => l, Err(e) => { out.push(format!("Khóa EC: LỖI {e}")); return out } };
+    let _g = match lock.lock() { Ok(g) => g, Err(e) => { out.push(format!("Khóa EC: LỖI {e}")); return out } };
+    out.push(format!("Cổng trạng thái: {:02X?}", ec.0.inb(COMMAND)));
+    for (name, from, n) in [("quạt", FAN, 1), ("chọn quạt", SELECT, 1), ("nhiệt độ", CPU_TEMP, 8), ("tốc độ", RPM, 2), ("nhiệt độ thêm", 0xC0, 8)] {
+        let v: Vec<String> = (from..from + n).map(|at| ec.get(at).map_or_else(|e| format!("({e})"), |v| format!("{v:02X}"))).collect();
+        out.push(format!("0x{from:02X} {name}: {}", v.join(" ")));
+    }
+    out
+}
 fn setting(mode: u8) -> Setting { Setting { mode, boost: false } }
 fn now<P: Ports>(ec: &Chip<P>) -> Result<Setting, String> { ec.mode().map(setting) }
 
