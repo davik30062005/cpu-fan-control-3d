@@ -46,6 +46,8 @@ struct Info {
     discrete: Option<bool>,
     fan: bool,
     vram: u64,
+    /// Mã card của Windows (thấp, cao). Chỉ nguồn D3DKMT biết.
+    luid: Option<(u32, u32)>,
     /// Thứ tự ưu tiên nguồn: 0 NVML, 1 ADL, 2 D3DKMT.
     source: u8,
 }
@@ -185,7 +187,7 @@ impl Nvml {
             let mut p = [0u32; 32];
             let pci = self.pci.and_then(|f| (unsafe { f(dev, &mut p) } == 0).then_some((p[5], p[6])));
             let reader = NvCard { lib: self.clone(), dev };
-            let info = Info { name, pci, discrete: Some(true), fan: reader.fan_percent().is_ok(), vram: 0, source: 0 };
+            let info = Info { name, pci, discrete: Some(true), fan: reader.fan_percent().is_ok(), vram: 0, luid: None, source: 0 };
             Some(Card { info, reader: Rc::new(reader) })
         }).collect()
     }
@@ -412,7 +414,7 @@ impl Adl {
             }
             let (mut types, mut valid) = (0, 0);
             let discrete = self.family.and_then(|f| (unsafe { f(self.ctx, a.index, &mut types, &mut valid) } >= 0).then(|| asic_discrete(types, valid))?);
-            let info = Info { name: a.name, pci: Some(a.pci), discrete, fan, vram: 0, source: 1 };
+            let info = Info { name: a.name, pci: Some(a.pci), discrete, fan, vram: 0, luid: None, source: 1 };
             out.push(Card { info, reader: Rc::new(card) });
         }
         out
@@ -617,7 +619,7 @@ impl KmtLib {
         if unsafe { (self.enumerate)(&mut e) } < 0 {
             return vec![];
         }
-        list.iter().take(e.count as usize).map(|a| KmtCard { lib: self.clone(), handle: a.handle, max_rpm: 0 }).collect()
+        list.iter().take(e.count as usize).map(|a| KmtCard { lib: self.clone(), handle: a.handle, luid: a.luid, max_rpm: 0 }).collect()
     }
     /// Thư mục của các driver đang chạy, card nhiều bộ nhớ riêng (card rời) trước.
     fn driver_dirs(self: &Rc<Self>) -> Vec<PathBuf> {
@@ -658,13 +660,13 @@ impl KmtLib {
             let mut mem = [0u64; 3];
             let vram = if card.query(QAI_SEGMENT_SIZE, &mut mem) { mem[0] } else { 0 };
             let fan = card.fan_rpm().is_ok();
-            let info = Info { name, pci, discrete: Some(kmt_discrete(flags, vendor, vram)), fan, vram, source: 2 };
+            let info = Info { name, pci, discrete: Some(kmt_discrete(flags, vendor, vram)), fan, vram, luid: Some((card.luid[0], card.luid[1])), source: 2 };
             Some(Card { info, reader: Rc::new(card) })
         }).collect()
     }
 }
 
-struct KmtCard { lib: Rc<KmtLib>, handle: u32, max_rpm: u32 }
+struct KmtCard { lib: Rc<KmtLib>, handle: u32, luid: [u32; 2], max_rpm: u32 }
 impl KmtCard {
     fn query<T>(&self, kind: i32, data: &mut T) -> bool {
         let mut q = Query { handle: self.handle, kind, data: (data as *mut T).cast(), size: size_of::<T>() as u32 };
@@ -714,6 +716,7 @@ pub struct Gpu {
     name: String,
     /// Vị trí PCI của card được chọn.
     id: Option<(u32, u32)>,
+    luid: Option<(u32, u32)>,
     main: Rc<dyn Reader>,
     /// Cùng card đó qua D3DKMT, để bù những số đo nguồn chính không có.
     windows: Option<Rc<dyn Reader>>,
@@ -731,7 +734,7 @@ impl Gpu {
             .find(|c| c.info.source == 2 && best.info.source != 2 && c.info.pci.is_some() && c.info.pci == best.info.pci);
         // Tên của nguồn chính, thiếu thì lấy tên nguồn khác của cùng card.
         let name = if best.info.name.is_empty() { windows.map_or("", |c| &c.info.name) } else { &best.info.name };
-        Some(Self { name: short_name(name), id: best.info.pci, main: best.reader.clone(), windows: windows.map(|c| c.reader.clone()) })
+        Some(Self { name: short_name(name), id: best.info.pci, luid: best.info.luid.or(windows.and_then(|c| c.info.luid)), main: best.reader.clone(), windows: windows.map(|c| c.reader.clone()) })
     }
     fn read<T>(&self, f: impl Fn(&dyn Reader) -> Result<T>) -> Result<T> {
         f(&*self.main).or_else(|e| self.windows.as_deref().and_then(|w| f(w).ok()).ok_or(e))
@@ -743,6 +746,10 @@ impl Gpu {
     /// Vị trí PCI: để biết mở lại có đúng là card cũ không.
     pub fn id(&self) -> Option<(u32, u32)> {
         self.id
+    }
+    /// Mã card của Windows (thấp, cao), để tìm card trong bộ đếm hiệu năng.
+    pub fn luid(&self) -> Option<(u32, u32)> {
+        self.luid
     }
     /// Chỉnh quạt chính card đang được đọc nhiệt độ (không bao giờ là card khác).
     pub fn control(&self) -> Option<&dyn FanControl> {
@@ -937,7 +944,7 @@ mod tests {
 
     #[test]
     fn zero_rpm_with_a_driven_fan_is_not_a_reading() {
-        let rpm_of = |p, r| Gpu { name: String::new(), id: None, main: Rc::new(Spin(p, r)), windows: None }.fan_rpm();
+        let rpm_of = |p, r| Gpu { name: String::new(), id: None, luid: None, main: Rc::new(Spin(p, r)), windows: None }.fan_rpm();
         assert!(rpm_of(37.0, 0.0).is_err());
         assert_eq!((rpm_of(0.0, 0.0), rpm_of(37.0, 1200.0)), (Ok(0.0), Ok(1200.0)));
     }

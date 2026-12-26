@@ -49,7 +49,7 @@ The 3D picture in the window is drawn for your own computer:
 ## How to start
 
 1. Install PawnIO from https://pawnio.eu first.
-2. Run `TemperatureTools-Setup-1.1.0.exe` from the Releases page (recommended since 0.7.0). For an older zip release: unzip `cpu-fan-control-3d-windows-x64.zip` into a **new, empty folder**, not directly into Downloads. `fand.exe` runs as administrator, so no other files should be beside it. Keep `fand.exe` and `fanui.exe` in the same folder.
+2. Run `TemperatureTools-Setup-1.1.1.exe` from the Releases page (recommended since 0.7.0). For an older zip release: unzip `cpu-fan-control-3d-windows-x64.zip` into a **new, empty folder**, not directly into Downloads. `fand.exe` runs as administrator, so no other files should be beside it. Keep `fand.exe` and `fanui.exe` in the same folder.
 3. Start `fanui.exe`. If the window says PawnIO is missing, install it and start again.
 4. Press the button to turn fan control on ("Bật chỉnh quạt" in the window). Accept the Windows administrator question.
 5. On every board except the tested one (MSI MPG B650I EDGE WIFI), the program asks you to choose the port of the CPU fan first. Press "Chọn quạt CPU" ("Pick CPU fan") and follow section "Pick the CPU fan port".

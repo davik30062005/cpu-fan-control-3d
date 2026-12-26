@@ -4,7 +4,7 @@
 ; File này phải giữ mã UTF-8 có BOM.
 
 #define AppName "Temperature Widget + Chỉnh quạt"
-#define AppVersion "1.1.0"
+#define AppVersion "1.1.1"
 #define AppPublisher "davik30062005"
 #define AppGuid "A6C97593-5CD5-418D-A439-7D1C844216AD"
 

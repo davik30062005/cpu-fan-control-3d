@@ -29,7 +29,7 @@ pub struct Live {
 /// Một nhân vật lý: bộ đếm của từng luồng và xung gốc (MHz).
 struct Core { threads: Vec<isize>, base: f32 }
 
-pub struct System { query: isize, load: isize, perf: isize, cores: Vec<Core>, base: f32, drive: Vec<u16>, gpu: RefCell<Card> }
+pub struct System { query: isize, engines: isize, load: isize, perf: isize, cores: Vec<Core>, base: f32, drive: Vec<u16>, gpu: RefCell<Card> }
 
 /// Card đang đọc. Mở app lúc driver chưa sẵn sàng thì đọc lỗi: lâu lâu mở lại.
 struct Card { gpu: Option<Gpu>, failures: u32, retries: u32, opened: Instant }
@@ -157,6 +157,37 @@ fn system_drive() -> Vec<u16> {
     if n >= 3 && n < b.len() && b[1] == ':' as u16 { vec![b[0], b[1], b[2], 0] } else { wide("C:\\") }
 }
 
+/// Mọi (tên, giá trị) của một bộ đếm có dấu *.
+fn instances(counter: isize) -> Vec<(String, f64)> {
+    let (mut size, mut count) = (0u32, 0u32);
+    let format = PDH_FMT_DOUBLE | NOCAP100;
+    // SAFETY: con trỏ rỗng và độ dài 0 chỉ để hỏi độ dài.
+    if counter == 0 || unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut size, &mut count, null_mut()) } != PDH_MORE_DATA { return vec![] }
+    // u64 để bộ đệm thẳng hàng.
+    let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+    let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    // SAFETY: buf dài ít nhất `size` byte; PDH ghi `count` mục rồi tới các tên kết thúc bằng 0 trong cùng bộ đệm.
+    unsafe {
+        if PdhGetFormattedCounterArrayW(counter, format, &mut size, &mut count, items) != 0 { return vec![] }
+        std::slice::from_raw_parts(items, count as usize).iter().filter(|i| i.FmtValue.CStatus <= 1 && !i.szName.is_null()).map(|i| {
+            let n = (0..512).take_while(|&n| *i.szName.add(n) != 0).count();
+            (String::from_utf16_lossy(std::slice::from_raw_parts(i.szName, n)), i.FmtValue.Anonymous.doubleValue)
+        }).collect()
+    }
+}
+
+/// Tải của card `luid` (thấp, cao): bộ phận bận nhất, mỗi bộ phận cộng mọi tiến trình (cách Task Manager tính).
+/// Tên có dạng "pid_1234_luid_0x00000000_0x0000D5A3_phys_0_eng_0_engtype_3D".
+fn busiest_engine(all: &[(String, f64)], luid: (u32, u32)) -> Option<f32> {
+    let card = format!("luid_0x{:08x}_0x{:08x}_", luid.1, luid.0);
+    let mut sums = std::collections::HashMap::<String, f64>::new();
+    for (name, value) in all {
+        let name = name.to_ascii_lowercase();
+        if let Some((_, engine)) = name.split_once(&card) { *sums.entry(engine.to_string()).or_default() += value }
+    }
+    sums.into_values().reduce(f64::max).map(|v| v.clamp(0.0, 100.0) as f32)
+}
+
 impl System {
     pub fn new() -> Self {
         unsafe {
@@ -164,6 +195,7 @@ impl System {
             PdhOpenQueryW(null(), 0, &mut query);
             let add = |path: String| { let mut c = 0; if PdhAddEnglishCounterW(query, wide(&path).as_ptr(), 0, &mut c) == 0 { c } else { 0 } };
             let load = add(r"\Processor Information(_Total)\% Processor Time".into());
+            let engines = add(r"\GPU Engine(*)\Utilization Percentage".into());
             let perf = add(r"\Processor Information(_Total)\% Processor Performance".into());
             let base = mhz(0).unwrap_or(NAN);
             let map = physical_cores();
@@ -173,7 +205,7 @@ impl System {
                 base: c.first().and_then(|&t| mhz(flat_index(&map, t))).unwrap_or(base),
             }).collect();
             PdhCollectQueryData(query);
-            Self { query, load, perf, cores, base, drive: system_drive(), gpu: RefCell::new(Card::open()) }
+            Self { query, engines, load, perf, cores, base, drive: system_drive(), gpu: RefCell::new(Card::open()) }
         }
     }
     pub fn read(&self) -> Live {
@@ -193,6 +225,8 @@ impl System {
         let g = card.gpu.as_ref();
         let a = g.and_then(|g| g.activity().ok());
         let of = |f: fn(&fancore::gpu::Activity) -> f32| a.as_ref().map_or(NAN, f);
+        // Bộ đếm của Windows là trung bình giữa hai lần đọc, giống Task Manager. Số của driver AMD là mức tức thời, nhảy 0 đến 99%.
+        let gpu_load = g.and_then(|g| g.luid()).and_then(|id| busiest_engine(&instances(self.engines), id)).unwrap_or(of(|a| a.load));
         let temp = g.and_then(|g| g.temperature().ok());
         let fan = g.and_then(|g| g.fan_percent().ok());
         card.follow(temp, fan);
@@ -203,7 +237,7 @@ impl System {
             // Không dùng f32::min: NaN.min(100) ra 100, tức bộ đếm hỏng lại hiện CPU 100%.
             cpu_load: { let v = value(self.load); if v > 100.0 { 100.0 } else { v } }, ram,
             disk: if total > 0 { 100.0 * (1.0 - free as f32 / total as f32) } else { NAN },
-            gpu_mhz: of(|a| a.core), vram_mhz: of(|a| a.memory), gpu_load: of(|a| a.load),
+            gpu_mhz: of(|a| a.core), vram_mhz: of(|a| a.memory), gpu_load,
             gpu_temp: temp.unwrap_or(NAN), gpu_fan: fan.unwrap_or(NAN),
         }
     }
@@ -251,6 +285,19 @@ mod tests {
     }
 
     #[test]
+    fn gpu_load_is_the_busiest_engine() {
+        let v = |pid: u32, luid: &str, engine: &str, load| (format!("pid_{pid}_luid_0x00000001_0x{luid}_phys_0_{engine}"), load);
+        let all = [
+            v(1, "0000D5A3", "eng_0_engtype_3D", 20.0), v(2, "0000D5A3", "eng_0_engtype_3D", 10.0),
+            // Bộ phận khác cùng loại không được cộng dồn.
+            v(1, "0000D5A3", "eng_2_engtype_3D", 25.0), v(1, "0000BEEF", "eng_0_engtype_3D", 170.0),
+        ];
+        assert_eq!(busiest_engine(&all, (0xD5A3, 1)), Some(30.0));
+        assert_eq!(busiest_engine(&all, (0xBEEF, 1)), Some(100.0));
+        assert_eq!(busiest_engine(&all, (0xD5A3, 0)), None);
+    }
+
+    #[test]
     fn cpu_names() {
         for (raw, want) in [
             ("AMD Ryzen 7 7800X3D 8-Core Processor           ", "RYZEN 7 7800X3D"),
@@ -286,5 +333,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1000));
         let l = s.read();
         println!("cpu {} MHz, ổ {}%, nhân {:?}", l.cpu_mhz, l.disk, l.cores);
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let l = s.read();
+            let driver = s.gpu.borrow().gpu.as_ref().and_then(|g| g.activity().ok()).map(|a| a.load);
+            println!("VGA {:.1}% (driver báo {driver:?}), {} MHz, {} độ, quạt {}%", l.gpu_load, l.gpu_mhz, l.gpu_temp, l.gpu_fan);
+        }
     }
 }
