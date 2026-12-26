@@ -47,7 +47,7 @@ Hình 3D trong cửa sổ được vẽ theo máy tính của bạn:
 ## Cách bắt đầu
 
 1. Cài PawnIO từ https://pawnio.eu trước.
-2. Chạy `TemperatureTools-Setup-1.0.1.exe` ở trang Releases (nên dùng từ bản 0.7.0). Với bản zip cũ hơn: giải nén `cpu-fan-control-3d-windows-x64.zip` vào một **thư mục mới, trống**, đừng giải nén thẳng vào Downloads. `fand.exe` chạy bằng quyền quản trị nên không nên có file lạ nằm cạnh nó. Giữ `fand.exe` và `fanui.exe` trong cùng thư mục.
+2. Chạy `TemperatureTools-Setup-1.1.0.exe` ở trang Releases (nên dùng từ bản 0.7.0). Với bản zip cũ hơn: giải nén `cpu-fan-control-3d-windows-x64.zip` vào một **thư mục mới, trống**, đừng giải nén thẳng vào Downloads. `fand.exe` chạy bằng quyền quản trị nên không nên có file lạ nằm cạnh nó. Giữ `fand.exe` và `fanui.exe` trong cùng thư mục.
 3. Chạy `fanui.exe`. Nếu cửa sổ báo thiếu PawnIO, hãy cài nó rồi chạy lại.
 4. Bấm nút bật chỉnh quạt ("Bật chỉnh quạt" trong cửa sổ). Đồng ý khi Windows hỏi quyền quản trị.
 5. Trên mọi main trừ main đã thử (MSI MPG B650I EDGE WIFI), chương trình yêu cầu bạn chọn cổng quạt CPU trước. Bấm "Chọn quạt CPU" và làm theo mục "Chọn cổng quạt CPU" bên dưới.
@@ -116,7 +116,7 @@ Hãy báo kết quả, tốt hay xấu, trong mục Issues, kèm các dòng cu�
 
 ## Quạt laptop Lenovo ThinkPad P1 Gen 2 (thử nghiệm)
 
-**Tình trạng: một chủ máy báo cả hai quạt chạy theo app. Lúc quá nóng, bị lỗi và ngủ rồi thức dậy chưa được thử trên máy thật.** Có sau bản 0.7.0.
+**Tình trạng: một chủ máy báo cả hai quạt chạy theo app. Lúc quá nóng, bị lỗi và ngủ rồi thức dậy chưa được thử trên máy thật.** Có từ bản 0.8.0.
 
 Trên ThinkPad P1 Gen 2 (và X1 Extreme Gen 2, cùng dòng BIOS), thẻ "Quạt CPU" và "Quạt VGA" mỗi thẻ có sáu chế độ. Chương trình đặt mức từ 1 đến 7 cho từng quạt. Cả hai quạt đều tính theo thứ nóng hơn trong CPU và VGA, vì chúng làm mát chung.
 
@@ -212,7 +212,7 @@ Cửa sổ hiện bằng tiếng Việt. Các từ chính:
 
 ## Tự build từ mã nguồn
 
-Bạn cần bộ công cụ Rust cho Windows (cài bằng rustup). Mã nguồn đã được build và thử với toolchain GNU (`x86_64-pc-windows-gnu`). Toolchain MSVC chưa được thử.
+Bạn cần bộ công cụ Rust cho Windows (cài bằng rustup). Mã nguồn đã được build và thử với toolchain GNU (`x86_64-pc-windows-gnu`). Từ bản 0.8.0, bản phát hành được build bằng toolchain MSVC (`x86_64-pc-windows-msvc`, thêm `-Ctarget-feature=+crt-static`); bản build này đã qua kiểm thử tự động nhưng chưa chạy thử trên phần cứng thật.
 
 ```bat
 cd fancore

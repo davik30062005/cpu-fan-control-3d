@@ -1,10 +1,10 @@
 ﻿; Bộ cài đặt chung cho Temperature Widget và CPU Fan Control 3D (chỉnh quạt).
 ; Để mã nguồn TemperatureWidget cạnh thư mục của repo này (hoặc dùng /DWidgetSrc=...).
-; Cần Inno Setup 6.3 trở lên. Build hai app trước, rồi:  ISCC.exe setup.iss
+; Cần Inno Setup 7 (bản 6 báo lỗi "Unknown type NativeUInt"). Build hai app trước, rồi:  ISCC.exe setup.iss
 ; File này phải giữ mã UTF-8 có BOM.
 
 #define AppName "Temperature Widget + Chỉnh quạt"
-#define AppVersion "1.0.1"
+#define AppVersion "1.1.0"
 #define AppPublisher "davik30062005"
 #define AppGuid "A6C97593-5CD5-418D-A439-7D1C844216AD"
 
