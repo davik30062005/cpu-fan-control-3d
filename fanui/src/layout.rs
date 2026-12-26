@@ -31,6 +31,8 @@ pub struct Machine {
     pub photo: bool,
     /// Máy xách tay: vẽ hình laptop, không vẽ được RAM và SSD.
     pub laptop: bool,
+    /// Laptop là MSI Cyborg 14: có hình vẽ riêng theo máy thật.
+    pub cyborg: bool,
     pub rows: Vec<Row>,
     pub shape: Shape,
 }
@@ -62,7 +64,7 @@ impl Machine {
         rows.truncate(DEVS);
         if d.laptop { for r in &mut rows { (r.dev, r.back) = (None, false) } }
         let m2 = (0..sockets).map(|i| i < nvme.len()).collect();
-        Self { own, photo, laptop: d.laptop, rows, shape: Shape { ram: d.slots.iter().map(|s| s.ram.is_some()).collect(), m2, sata: rest.len().max(4), pcie: d.pcie } }
+        Self { own, photo, laptop: d.laptop, cyborg: false, rows, shape: Shape { ram: d.slots.iter().map(|s| s.ram.is_some()).collect(), m2, sata: rest.len().max(4), pcie: d.pcie } }
     }
     /// Chỗ của khe M2_1 và M2_2 trong tên hiện ra; chỉ biết chắc trên main trong ảnh.
     pub fn socket(&self, r: &Row) -> Option<&'static str> { (self.own && r.dev.is_some()).then_some(if r.back { "M2_2" } else { "M2_1" }) }

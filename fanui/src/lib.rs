@@ -6,6 +6,7 @@ pub mod fans;
 pub mod generic;
 pub mod icons;
 pub mod io;
+pub mod cyborg;
 pub mod laptop;
 pub mod layout;
 pub mod model;

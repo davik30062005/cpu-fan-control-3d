@@ -11,21 +11,21 @@ pub const OPEN: f32 = 112.0;
 pub const ANGLES: [(&str, f32, f32, f32); 4] =
     [("Nhìn thẳng", 0.0, 58.0, OPEN), ("Nhìn nghiêng", 32.0, 56.0, OPEN), ("Phía sau", 150.0, 60.0, OPEN), ("Gập máy", 32.0, 50.0, 0.0)];
 
-const X0: f32 = MIDDLE.0 - 85.0;
-const X1: f32 = MIDDLE.0 + 85.0;
-const Y0: f32 = MIDDLE.1 - 63.5;
-const Y1: f32 = MIDDLE.1 + 63.5;
+pub(crate) const X0: f32 = MIDDLE.0 - 85.0;
+pub(crate) const X1: f32 = MIDDLE.0 + 85.0;
+pub(crate) const Y0: f32 = MIDDLE.1 - 63.5;
+pub(crate) const Y1: f32 = MIDDLE.1 + 63.5;
 /// Mép trên của viền nhựa mờ, mặt phím, đáy chân cao su.
-const BAND: f32 = 5.6;
-const DECK: f32 = 8.0;
-const FOOT: f32 = -0.9;
+pub(crate) const BAND: f32 = 5.6;
+pub(crate) const DECK: f32 = 8.0;
+pub(crate) const FOOT: f32 = -0.9;
 /// Nửa bề dày nắp; mặt màn hình và mặt lưng nắp lúc đóng.
-const HALF: f32 = 1.6;
-const SCREEN: f32 = HINGE.1 - HALF;
-const COVER: f32 = HINGE.1 + HALF;
+pub(crate) const HALF: f32 = 1.6;
+pub(crate) const SCREEN: f32 = HINGE.1 - HALF;
+pub(crate) const COVER: f32 = HINGE.1 + HALF;
 /// Mép sau của mặt phím, mép trước của nắp.
-const REAR: f32 = HINGE.0 + 2.2;
-const FRONT: f32 = Y1 - 1.2;
+pub(crate) const REAR: f32 = HINGE.0 + 2.2;
+pub(crate) const FRONT: f32 = Y1 - 1.2;
 /// Bề ngang khối góc phía sau, mép trái của hai khối bản lề.
 const CORNER: f32 = 15.0;
 const HINGES: [f32; 2] = [X0 + CORNER + 1.0, X1 - CORNER - 12.0];
@@ -35,27 +35,27 @@ const KX: f32 = MIDDLE.0 - 7.5 * U;
 const KY: f32 = 36.5;
 const FN_ROW: f32 = 0.62 * U;
 /// Vùng hiện hình của màn hình (lúc đóng): y nhỏ là mép dưới khi mở.
-const SX: [f32; 2] = [X0 + 4.6, X1 - 4.6];
-const SY: [f32; 2] = [HINGE.0 + 12.0, FRONT - 4.4];
+pub(crate) const SX: [f32; 2] = [X0 + 4.6, X1 - 4.6];
+pub(crate) const SY: [f32; 2] = [HINGE.0 + 12.0, FRONT - 4.4];
 
-const SHELL: u32 = 0x1E1F22;
-const LID: u32 = 0x1C1D20;
-const SMOKE: u32 = 0x2C3034;
-const RIB: u32 = 0x60656C;
-const KEY: u32 = 0x151517;
-const SKIRT: u32 = 0x40171C;
+pub(crate) const SHELL: u32 = 0x1E1F22;
+pub(crate) const LID: u32 = 0x1C1D20;
+pub(crate) const SMOKE: u32 = 0x2C3034;
+pub(crate) const RIB: u32 = 0x60656C;
+pub(crate) const KEY: u32 = 0x151517;
+pub(crate) const SKIRT: u32 = 0x40171C;
 const LEGEND: u32 = 0x8E3A42;
-const RUBBER: u32 = 0x0D0D0E;
-const HOLE: u32 = 0x060607;
-const LINE: u32 = 0xB4B6BB;
-const GLASS: u32 = 0x070708;
-const BEZEL: u32 = 0x0C0C0D;
-const DIM: u32 = 0x2E2F33;
+pub(crate) const RUBBER: u32 = 0x0D0D0E;
+pub(crate) const HOLE: u32 = 0x060607;
+pub(crate) const LINE: u32 = 0xB4B6BB;
+pub(crate) const GLASS: u32 = 0x070708;
+pub(crate) const BEZEL: u32 = 0x0C0C0D;
+pub(crate) const DIM: u32 = 0x2E2F33;
 
-fn edge(a: f32) -> Ink { ink(LINE, 1.0, a) }
+pub(crate) fn edge(a: f32) -> Ink { ink(LINE, 1.0, a) }
 fn mirror(x: f32) -> f32 { 2.0 * MIDDLE.0 - x }
 /// Đa giác thu vào `d` mm (đa giác lồi, đỉnh theo chiều kim đồng hồ hay ngược đều được).
-fn inset(p: &[P], d: f32) -> Vec<P> {
+pub(crate) fn inset(p: &[P], d: f32) -> Vec<P> {
     let n = p.len();
     let s = if p.iter().enumerate().map(|(i, a)| { let b = p[(i + 1) % n]; a.0 * b.1 - b.0 * a.1 }).sum::<f32>() > 0.0 { 1.0 } else { -1.0 };
     let line = |i: usize| {
@@ -73,24 +73,24 @@ fn inset(p: &[P], d: f32) -> Vec<P> {
     }).collect()
 }
 /// Mảng màu trên mặt bên trái hoặc phải (x cố định); `pts` là (y, z).
-fn on_side(m: &mut Model, x: f32, pts: &[P], color: u32, alpha: f32) {
+pub(crate) fn on_side(m: &mut Model, x: f32, pts: &[P], color: u32, alpha: f32) {
     let x = x + if x < MIDDLE.0 { -0.02 } else { 0.02 };
     m.decal3(&pts.iter().map(|p| [x, p.0, p.1]).collect::<Vec<_>>(), color, alpha);
 }
-fn side_line(m: &mut Model, x: f32, pts: &[P], ink: Ink) {
+pub(crate) fn side_line(m: &mut Model, x: f32, pts: &[P], ink: Ink) {
     let x = x + if x < MIDDLE.0 { -0.03 } else { 0.03 };
     m.line3(&pts.iter().map(|p| [x, p.0, p.1]).collect::<Vec<_>>(), ink);
 }
 /// Mảng màu trên mặt trước hoặc sau (y cố định); `pts` là (x, z).
-fn on_face(m: &mut Model, y: f32, out: f32, pts: &[P], color: u32, alpha: f32) {
+pub(crate) fn on_face(m: &mut Model, y: f32, out: f32, pts: &[P], color: u32, alpha: f32) {
     m.decal3(&pts.iter().map(|p| [p.0, y + out * 0.02, p.1]).collect::<Vec<_>>(), color, alpha);
 }
-fn face_line(m: &mut Model, y: f32, out: f32, pts: &[P], ink: Ink) {
+pub(crate) fn face_line(m: &mut Model, y: f32, out: f32, pts: &[P], ink: Ink) {
     m.line3(&pts.iter().map(|p| [p.0, y + out * 0.03, p.1]).collect::<Vec<_>>(), ink);
 }
-fn ring(c: P, r: f32, n: usize) -> Vec<P> { circle(c, r, n) }
+pub(crate) fn ring(c: P, r: f32, n: usize) -> Vec<P> { circle(c, r, n) }
 /// Hình viên thuốc nằm ngang.
-fn rounded(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<P> {
+pub(crate) fn rounded(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<P> {
     let (r, m) = ((y1 - y0) / 2.0, (y0 + y1) / 2.0);
     let arc = |c: f32, a: f32| (0..=6).map(move |i| { let a = (a + i as f32 * 30.0).to_radians(); (c + r * a.cos(), m + r * a.sin()) });
     arc(x1 - r, -90.0).chain(arc(x0 + r, 90.0)).collect()
@@ -149,7 +149,7 @@ fn body(m: &mut Model) {
 }
 
 /// Thanh tròn nằm dọc trục bản lề từ `x0` đến `x1`.
-fn bar(m: &mut Model, x0: f32, x1: f32, r: f32, color: u32) {
+pub(crate) fn bar(m: &mut Model, x0: f32, x1: f32, r: f32, color: u32) {
     let n = 14;
     let at = |i: f32| { let a = i / n as f32 * std::f32::consts::TAU; (a.cos(), a.sin()) };
     let p = |x: f32, (c, s): (f32, f32)| [x, HINGE.0 + r * c, HINGE.1 + r * s];
@@ -465,7 +465,7 @@ fn lid(m: &mut Model) {
 }
 
 /// Màn hình trong nắp: viền đen, viền dưới dày, vài nét giao diện nhạt.
-fn screen(m: &mut Model) {
+pub(crate) fn screen(m: &mut Model) {
     m.group(Group::Lid);
     let z = SCREEN - 0.02;
     let shape = [(X0 + 0.7, HINGE.0 + 0.3), (X1 - 0.7, HINGE.0 + 0.3), (X1 - 0.7, FRONT - 2.6), (X1 - 3.0, FRONT - 0.3), (X0 + 3.0, FRONT - 0.3), (X0 + 0.7, FRONT - 2.6)];

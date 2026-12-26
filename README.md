@@ -34,7 +34,7 @@ The 3D picture in the window is drawn for your own computer:
 - **Another desktop board with at most 2 RAM slots, 2 M.2 slots and 1 PCIe slot** shows the same picture, marked as an illustration. It is not a picture of your board.
 - **A desktop board with more slots** shows a simple drawn board with the right number of slots.
 - **RAM sticks and SSDs that are plugged in** are shown on the picture. Their temperatures are shown where the hardware reports them.
-- **A laptop** shows a 3D laptop that you can turn, and whose lid opens and closes. Its screen shows the CPU temperature and CPU usage.
+- **A laptop** shows a 3D laptop that you can turn, and whose lid opens and closes. Its screen shows the CPU temperature and CPU usage. The **MSI Cyborg 14** has its own drawing based on the real machine: keyboard, ports, logos and underside.
 
 ![Laptop view of CPU Fan Control 3D](docs/images/laptop-view.png)
 
@@ -49,7 +49,7 @@ The 3D picture in the window is drawn for your own computer:
 ## How to start
 
 1. Install PawnIO from https://pawnio.eu first.
-2. Run `TemperatureTools-Setup-1.0.1.exe` from the Releases page (recommended since 0.7.0). For an older zip release: unzip `cpu-fan-control-3d-windows-x64.zip` into a **new, empty folder**, not directly into Downloads. `fand.exe` runs as administrator, so no other files should be beside it. Keep `fand.exe` and `fanui.exe` in the same folder.
+2. Run `TemperatureTools-Setup-1.1.0.exe` from the Releases page (recommended since 0.7.0). For an older zip release: unzip `cpu-fan-control-3d-windows-x64.zip` into a **new, empty folder**, not directly into Downloads. `fand.exe` runs as administrator, so no other files should be beside it. Keep `fand.exe` and `fanui.exe` in the same folder.
 3. Start `fanui.exe`. If the window says PawnIO is missing, install it and start again.
 4. Press the button to turn fan control on ("Bật chỉnh quạt" in the window). Accept the Windows administrator question.
 5. On every board except the tested one (MSI MPG B650I EDGE WIFI), the program asks you to choose the port of the CPU fan first. Press "Chọn quạt CPU" ("Pick CPU fan") and follow section "Pick the CPU fan port".
@@ -159,7 +159,7 @@ Please report your result, good or bad, in an issue, with the last lines of `qua
 
 ## Lenovo ThinkPad P1 Gen 2 fan (experimental)
 
-**Status: one owner reports that both fans follow the app. Hot, crash and sleep behaviour is not tested on a real laptop.** New after version 0.7.0.
+**Status: one owner reports that both fans follow the app. Hot, crash and sleep behaviour is not tested on a real laptop.** New in version 0.8.0.
 
 On a ThinkPad P1 Gen 2 (and the X1 Extreme Gen 2, which has the same BIOS family) the "Quạt CPU" and "Quạt VGA" tabs each have six modes. The program sets a level from 1 to 7 for each fan. Both fans use the hotter of the CPU and the graphics card, because they cool both.
 
@@ -260,7 +260,7 @@ The window is in Vietnamese for now. The main words are:
 
 ## Build from source
 
-You need the Rust toolchain for Windows (install it with rustup). The code was built and tested with the GNU toolchain (`x86_64-pc-windows-gnu`). The MSVC toolchain was not tested.
+You need the Rust toolchain for Windows (install it with rustup). The code was built and tested with the GNU toolchain (`x86_64-pc-windows-gnu`). From version 0.8.0 the release is built with the MSVC toolchain (`x86_64-pc-windows-msvc`, with `-Ctarget-feature=+crt-static`); that build passes the automatic tests but has not been run on real hardware yet.
 
 ```bat
 cd fancore
