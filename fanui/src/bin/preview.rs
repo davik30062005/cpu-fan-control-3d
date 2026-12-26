@@ -80,7 +80,8 @@ fn ui<'a>(path: &str, get: &impl Fn(&str) -> Option<&'a str>, num: &impl Fn(&str
         (status.chipset_rpm, status.pump_rpm, status.sysfan_rpm, status.pcie, status.ccd, status.vrm) = (nan, nan, nan, nan, nan, nan);
         if get("notemp").is_some() { status.ram.clear() }
     }
-    let machine = Machine::new(&info.board, &devices);
+    let mut machine = Machine::new(&info.board, &devices);
+    machine.cyborg = machine.laptop && fanui::cyborg::is(&info.product);
     let io = if get("io").is_some() {
         let net = |mbps| vec![Net { name: "LAN".into(), up: true, mbps, path: String::new() }];
         let jack = |kind| Jack { name: String::new(), kind, plugged: true, device: String::new() };

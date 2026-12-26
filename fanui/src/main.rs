@@ -665,7 +665,8 @@ fn main() {
         let status = status::read(&log);
         let system = System::new();
         let (devices, info) = (devices::read(), system::info());
-        let machine = Machine::new(&info.board, &devices);
+        let mut machine = Machine::new(&info.board, &devices);
+        machine.cyborg = machine.laptop && fanui::cyborg::is(&info.product);
         let want = std::array::from_fn(|i| machine.rows.get(i).is_some_and(|r| r.filled));
         let fans = [CPU, VGA, LAPTOP, THINKPAD, THINKPAD_VGA].map(|i| FanSet::load(i, &log, status.as_ref()));
         let mut names: Vec<String> = if machine.laptop { fanui::laptop::ANGLES.iter().map(|a| a.0).chain(LIDS.map(|l| l.0)).map(String::from).collect() }

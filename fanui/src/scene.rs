@@ -182,7 +182,7 @@ impl Drop for Fonts {
 pub struct Art { pub model: Model, pub tex: Vec<Texture> }
 impl Art {
     pub fn new(d: &Devices, m: &Machine) -> (Self, Option<Spots>) {
-        if m.laptop { return (Self { model: laptop::build(), tex: vec![] }, None) }
+        if m.laptop { return (Self { model: if m.cyborg { crate::cyborg::build() } else { laptop::build() }, tex: vec![] }, None) }
         if !m.photo {
             let (model, spots) = generic::build(&m.shape);
             return (Self { model, tex: vec![] }, Some(spots));
@@ -950,7 +950,7 @@ impl State {
         w.put([212.0, 612.0, 836.0, 640.0], NAME, TEXT, DT_CENTER, name);
         let sticks: Vec<_> = self.devices.slots.iter().filter_map(|s| s.ram.as_ref()).collect();
         let ram = sticks.iter().map(|r| r.gb).sum::<u32>();
-        w.put([212.0, 638.0, 836.0, 658.0], SMALL, MUTED, DT_CENTER, &format!("{} {}{}", self.info.vendor, self.info.cpu, if self.machine.own { "" } else if self.machine.laptop { " | hình laptop minh họa" } else { " | hình main minh họa" }));
+        w.put([212.0, 638.0, 836.0, 658.0], SMALL, MUTED, DT_CENTER, &format!("{} {}{}", self.info.vendor, self.info.cpu, if self.machine.own || self.machine.cyborg { "" } else if self.machine.laptop { " | hình laptop minh họa" } else { " | hình main minh họa" }));
         let mut parts = vec![];
         if let Some(r) = sticks.first() { parts.push(format!("{} thanh RAM {} ({ram} GB{})", sticks.len(), r.kind, if r.speed > 0 { format!(", {} MT/s", r.speed) } else { String::new() })) }
         if !self.info.bios.is_empty() { parts.push(format!("BIOS {}", self.info.bios)) }

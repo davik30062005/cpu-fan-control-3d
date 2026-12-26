@@ -34,7 +34,7 @@ The 3D picture in the window is drawn for your own computer:
 - **Another desktop board with at most 2 RAM slots, 2 M.2 slots and 1 PCIe slot** shows the same picture, marked as an illustration. It is not a picture of your board.
 - **A desktop board with more slots** shows a simple drawn board with the right number of slots.
 - **RAM sticks and SSDs that are plugged in** are shown on the picture. Their temperatures are shown where the hardware reports them.
-- **A laptop** shows a 3D laptop that you can turn, and whose lid opens and closes. Its screen shows the CPU temperature and CPU usage.
+- **A laptop** shows a 3D laptop that you can turn, and whose lid opens and closes. Its screen shows the CPU temperature and CPU usage. The **MSI Cyborg 14** has its own drawing based on the real machine: keyboard, ports, logos and underside.
 
 ![Laptop view of CPU Fan Control 3D](docs/images/laptop-view.png)
 

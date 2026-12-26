@@ -32,7 +32,7 @@ Hình 3D trong cửa sổ được vẽ theo máy tính của bạn:
 - **Main desktop khác có tối đa 2 khe RAM, 2 khe M.2 và 1 khe PCIe** hiện cùng hình đó, được ghi là hình minh họa. Đây không phải hình main của bạn.
 - **Main desktop có nhiều khe hơn** hiện một main vẽ đơn giản với đúng số khe.
 - **Thanh RAM và SSD đang cắm** được hiện trên hình. Nhiệt độ của chúng được hiện ở những chỗ phần cứng báo được.
-- **Laptop** hiện một laptop 3D có thể xoay, nắp mở và đóng được. Màn hình của nó hiện nhiệt độ CPU và mức sử dụng CPU.
+- **Laptop** hiện một laptop 3D có thể xoay, nắp mở và đóng được. Màn hình của nó hiện nhiệt độ CPU và mức sử dụng CPU. Riêng **MSI Cyborg 14** có hình vẽ theo máy thật: bàn phím, cổng cắm, logo và mặt đáy.
 
 ![Hình laptop của CPU Fan Control 3D](docs/images/laptop-view.png)
 
